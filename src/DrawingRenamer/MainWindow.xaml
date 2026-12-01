@@ -53,6 +53,8 @@
                                     <TextBlock Text="{Binding SeparatorError}" TextWrapping="Wrap"
                                                AutomationProperties.LiveSetting="Polite"/>
                                 </StackPanel>
+                                <CheckBox x:Name="RequireNameCheckBox" Content="Требовать наименование"
+                                          DataContext="{x:Bind ViewModel}" IsChecked="{Binding RequireName, Mode=TwoWay}"/>
                                 <ToggleSwitch Header="Распознавание OCR" IsOn="{x:Bind ViewModel.OcrEnabled, Mode=TwoWay}"
                                               OnContent="Включено" OffContent="Выключено"/>
                                 <ComboBox Header="Языки OCR" SelectedIndex="{x:Bind ViewModel.LanguageIndex, Mode=TwoWay}">
@@ -395,8 +397,8 @@
                                   HorizontalAlignment="Stretch" SelectionChanged="CandidateChanged"/>
                         <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                            <TextBox Header="Обозначение" Text="{Binding Designation, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" LostFocus="MergeFieldsChanged"/>
-                            <TextBox Grid.Column="1" Header="Наименование" Text="{Binding DocumentName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" LostFocus="MergeFieldsChanged"/>
+                            <TextBox Header="Обозначение" Text="{Binding Designation, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextChanging="NormalizeFieldDashes" LostFocus="MergeFieldsChanged"/>
+                            <TextBox Grid.Column="1" Header="Наименование" Text="{Binding DocumentName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextChanging="NormalizeFieldDashes" LostFocus="MergeFieldsChanged"/>
                         </Grid>
                         <TextBox x:Name="SheetNumberInput" Header="Номер листа" Width="120" HorizontalAlignment="Left"
                                  Text="{Binding SheetNumberText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"

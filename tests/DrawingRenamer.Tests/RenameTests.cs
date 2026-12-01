@@ -128,9 +128,12 @@ public sealed class RenameTests : IDisposable
         Assert.Equal("АБВГ.123456.001 СБ ‒ A_ЧЕРТЁЖ 2.1 ‒ B.pdf",
             RenameService.FileName("АБВГ.123456.001 СБ ‒ A", "ЧЕРТЁЖ 2.1 ‒ B"));
 
+    [Fact]
+    public void EmDashBecomesHyphenWithoutLosingSurroundingSpaces() =>
+        Assert.Equal("А-01_Корпус  -  сборка.pdf", RenameService.FileName("А—01", "Корпус  —  сборка"));
+
     [Theory]
     [InlineData("AB/01")]
-    [InlineData("AB-01")]
     [InlineData("AB–01")]
     [InlineData("AB\u00A001")]
     [InlineData("AB\u0080")]
@@ -187,12 +190,13 @@ public sealed class RenameTests : IDisposable
         Assert.Equal(expected, RenameService.FileName("АБВГ.001 СБ", title));
 
     [Fact]
-    public void TypeOnlyTitleStillChecksReservedNamesAndEmptyTitlesAreRejected()
+    public void TypeOnlyTitleStillChecksReservedNamesAndMissingTitleUsesTheSetting()
     {
         Assert.Null(RenameService.FileName("CON", "Спецификация", out var reserved));
         Assert.Contains("зарезервированного", reserved);
-        Assert.Null(RenameService.FileName("A", "", out var missing));
-        Assert.Contains("«Наименование»", missing);
+        Assert.Equal("A.pdf", RenameService.FileName("A", ""));
+        Assert.Null(RenameService.FileName("A", "  ", "_", out var missing, requireName: true));
+        Assert.Contains("снимите флажок «Требовать наименование»", missing);
     }
 
     [Fact]
@@ -215,10 +219,10 @@ public sealed class RenameTests : IDisposable
     [InlineData("‘", "U+2018")]
     public void ReportsTheActualForbiddenSymbolsInBothFields(string quote, string code)
     {
-        var name = RenameService.FileName("ФПО.Т0-14.00.000 С1", $"Схема {quote}оборудования", out var error);
+        var name = RenameService.FileName("ФПО.Т0/14.00.000 С1", $"Схема {quote}оборудования", out var error);
 
         Assert.Null(name);
-        Assert.Contains("«Обозначение» — «-» (U+002D)", error);
+        Assert.Contains("«Обозначение» — «/» (U+002F)", error);
         Assert.Contains($"«Наименование» — «{quote}» ({code})", error);
         Assert.DoesNotContain("строчные буквы", error);
     }

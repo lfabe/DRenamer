@@ -32,6 +32,69 @@ public sealed class DocumentWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task NameSettingRevalidatesQueuedRowsAndAllowsRenamingByDesignation()
+    {
+        var settings = Path.Combine(folder, "settings.json");
+        var source = Path.Combine(folder, "scan.pdf");
+        File.WriteAllText(source, "original");
+        using var renamer = new RenameService(Path.Combine(folder, "history.json"));
+        var model = new MainViewModel(settings) { Renamer = renamer };
+        await model.AddDocumentsAsync([source]);
+        var row = Assert.Single(model.Rows);
+        row.Designation = "ПЭ.ВР—0711.200.00.000 СБ";
+        row.DocumentName = "Корпус — сборка";
+        Assert.Equal("ПЭ.ВР-0711.200.00.000 СБ", row.Designation);
+        Assert.Equal("Корпус - сборка", row.DocumentName);
+        Assert.Equal(row.Designation + "_Корпус - сборка.pdf", row.NewName);
+        row.DocumentName = "  ";
+        await model.ConfirmIncludedAsync();
+        Assert.True(row.Confirmed);
+        model.RequireName = true;
+        Assert.False(row.Confirmed);
+        await model.ConfirmAsync(row);
+        Assert.Contains("снимите флажок «Требовать наименование»", row.Diagnostic);
+        Assert.Equal(MoveStatus.Skipped, Assert.Single(renamer.Execute([row.Request])).Status);
+        model.RequireName = false;
+        await model.ConfirmAsync(row);
+        Assert.True(row.Confirmed);
+        await model.MoveAsync([row.Request]);
+        Assert.Equal("ПЭ.ВР-0711.200.00.000 СБ.pdf", row.OriginalName);
+        Assert.Equal("original", File.ReadAllText(row.Source));
+    }
+
+    [Fact]
+    public async Task SavedNameRequirementAppliesToNewDocuments()
+    {
+        var settings = Path.Combine(folder, "settings.json");
+        await new MainViewModel(settings) { RequireName = true }.SaveSettingsAsync();
+        var model = new MainViewModel(settings);
+        await model.LoadSettingsAsync();
+        var source = Path.Combine(folder, "incoming.pdf");
+        File.WriteAllText(source, "original");
+        await model.AddDocumentsAsync([source]);
+        var row = Assert.Single(model.Rows);
+        row.Designation = "A-01";
+        await model.ConfirmAsync(row);
+        Assert.False(row.Confirmed);
+        Assert.Contains("снимите флажок", row.Diagnostic);
+        row.DocumentName = "Деталь";
+        await model.ConfirmAsync(row);
+        Assert.True(row.Confirmed);
+        Assert.Equal("A-01_Деталь.pdf", row.NewName);
+    }
+
+    [Fact]
+    public void MergeUsesAnAvailableTitleEvenWhenTheFirstPageHasNone()
+    {
+        var first = new DocumentRow("first.pdf") { Designation = "A", SheetNumberText = "1" };
+        var next = new DocumentRow("next.pdf") { Designation = "A", SheetNumberText = "2", DocumentName = "Корпус" };
+        var group = new MergeProposal(folder, "A", [first, next]);
+        Assert.Equal("A_Корпус.pdf", group.FileName);
+        next.DocumentName = "";
+        Assert.Equal("A.pdf", group.FileName);
+    }
+
+    [Fact]
     public void RenameRequestsExcludeNoOpEditsAndKeepActualPageChanges()
     {
         var row = ConfirmedRow("unchanged.pdf");
@@ -50,6 +113,7 @@ public sealed class DocumentWorkflowTests : IDisposable
     {
         var first = ConfirmedRow("first.pdf");
         var next = ConfirmedRow("next.pdf");
+        next.RequireName = true;
         next.Use(new("A", "", 1, 0, new(Area.Full, default), "PDF"));
         next.InMergeProposal = true;
         next.PendingPageCrops[1] = new("А4", 210, 297, new(.05, .05, .9, .9), 0, false);
@@ -262,6 +326,7 @@ public sealed class DocumentWorkflowTests : IDisposable
     {
         var row = ConfirmedRow("specification.pdf");
         var typeOnly = new Candidate("A", "Спецификация", 1, 0, new(Area.Full, Area.Full), "OCR");
+        row.RequireName = true;
         var missing = typeOnly with { Name = "", Page = 2 };
         row.Apply(new(RecognitionStatus.Review, 2, [typeOnly, missing], "Review") { SourceHash = row.SourceHash });
 

@@ -1793,6 +1793,8 @@ public sealed class RecognitionTests : IDisposable
     [InlineData("ABC.O0123.O01", false, "ABC.O0123.O01")]
     [InlineData("AB.O1‒02", true, "AB.01‒02")]
     [InlineData("AB.O1‒02", false, "AB.O1‒02")]
+    [InlineData("АБ — 01", true, "АБ - 01")]
+    [InlineData("АБ—01", false, "АБ-01")]
     public void DesignationNormalizationKeepsSourceCharactersUnlessOcr(string source, bool ocr, string expected) =>
         Assert.Equal(expected, DrawingAnalyzer.NormalizeDesignation(source, ocr));
 

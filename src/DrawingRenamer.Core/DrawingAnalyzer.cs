@@ -161,7 +161,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                                 {
                                     var retry = ReadOcr(path, recognized with { Name = "",
                                         Regions = fitted.Regions with { Designation = recognized.Regions.Designation } }, ocr, token, fitted, recognitionAlignment);
-                                    if (retry.NameOcrScore > recognized.NameOcrScore && RenameService.FileName("А", retry.Name) is not null)
+                                    if (retry.NameOcrScore > recognized.NameOcrScore && ValidRecognizedPair("А", retry.Name))
                                         recognized = retry;
                                 }
                             }
@@ -169,7 +169,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                                 candidate = recognized;
                         }
                         if (HasBothFields(candidate))
-                            matches.Add(RenameService.FileName(candidate.Designation, candidate.Name) is null
+                            matches.Add(!ValidRecognizedPair(candidate.Designation, candidate.Name)
                                 ? candidate with { Verified = false } : candidate);
                         else if (candidate.Designation.Length > 0 || candidate.Name.Length > 0)
                             incomplete.Add(candidate with { Verified = false });
@@ -198,7 +198,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                                 c.Regions.TitleBlock is { } previous && stamp.Regions.TitleBlock is { } fitted &&
                                 TitleLocator.SameFrame(previous, fitted) &&
                                 c.Designation.Replace(".", "") == candidate.Designation.Replace(".", "")).ToArray();
-                            var punctuated = sameStamp.Where(c => RenameService.FileName(c.Designation, candidate.Name) is not null)
+                            var punctuated = sameStamp.Where(c => ValidRecognizedPair(c.Designation, candidate.Name))
                                 .MaxBy(c => c.Designation.Count(ch => ch == '.'));
                             if (punctuated is not null && punctuated.Designation.Count(ch => ch == '.') >
                                 candidate.Designation.Count(ch => ch == '.'))
@@ -206,7 +206,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                                     DesignationFromOcr = punctuated.DesignationFromOcr,
                                     Regions = candidate.Regions with { Designation = punctuated.Regions.Designation } };
                             var clearerName = sameStamp.Where(c => c.Template?.Title == stamp.Template.Title &&
-                                RenameService.FileName(candidate.Designation, c.Name) is not null)
+                                ValidRecognizedPair(candidate.Designation, c.Name))
                                 .MaxBy(c => c.NameOcrScore);
                             if (clearerName is not null && clearerName.NameOcrScore > candidate.NameOcrScore + .02)
                                 candidate = candidate with { Name = clearerName.Name,
@@ -215,7 +215,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                                     OcrScore = candidate.OcrScore - candidate.NameOcrScore + clearerName.NameOcrScore,
                                     NameOcrScore = clearerName.NameOcrScore };
                             if (candidate.OcrConfidence is not < .35 &&
-                                RenameService.FileName(candidate.Designation, candidate.Name) is not null)
+                                ValidRecognizedPair(candidate.Designation, candidate.Name))
                                 fittedMatches.Add(candidate);
                         }
                         if (fittedMatches.Count > 0)
@@ -245,9 +245,9 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         }
         // A readable scan stamp takes precedence over OCR noise from other tables on that page.
         var readableScanPages = matches.Where(c => c.OcrConfidence is not null &&
-            RenameService.FileName(c.Designation, c.Name) is not null).Select(c => c.Page).ToHashSet();
+            ValidRecognizedPair(c.Designation, c.Name)).Select(c => c.Page).ToHashSet();
         matches.RemoveAll(c => c.OcrConfidence is not null && readableScanPages.Contains(c.Page) &&
-            RenameService.FileName(c.Designation, c.Name) is null);
+            !ValidRecognizedPair(c.Designation, c.Name));
         var scanReadings = matches.Where(c => c.OcrConfidence is not null && c.Regions.TitleBlock is not null)
             .GroupBy(c => (c.Page, c.Turn, c.Regions.TitleBlock))
             .Select(g => g.MaxBy(c => (c.OcrScore ?? c.OcrConfidence ?? 0,
@@ -488,7 +488,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             OcrConfidence = confidence, OcrScore = designationScore + nameScore, NameOcrScore = nameScore, Verified = false };
 
         bool NeedsNameRetry((string Text, double Confidence, double Score) value) =>
-            value.Confidence < .92 || RenameService.FileName(designation, NormalizeName(value.Text)) is null;
+            value.Confidence < .92 || !ValidRecognizedPair(designation, NormalizeName(value.Text));
 
         (string Text, double Confidence, double Score) Read(Area region, bool preferEnglish = false, bool isDesignation = false,
             bool singleLine = false)
@@ -497,7 +497,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             {
                 var upright = region.Rotate(scan.Turn);
                 var result = ReadStamp(.015);
-                if (singleLine && RenameService.FileName(designation, NormalizeName(result.Text)) is null)
+                if (singleLine && !ValidRecognizedPair(designation, NormalizeName(result.Text)))
                 {
                     var inset = ReadStamp(.022);
                     if (inset.Score > result.Score) result = inset;
@@ -530,8 +530,13 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         return true;
     }
 
-    public static string NormalizeName(string value) => Regex.Replace(value.Normalize(NormalizationForm.FormC),
-        @"\s+", " ").Trim();
+    public static string NormalizeDashes(string value) => value.Replace('—', '-');
+
+    public static string NormalizeName(string value) => NormalizeDashes(NormalizeWhitespace(value));
+
+    private static string NormalizeWhitespace(string value) => Regex.Replace(value.Normalize(NormalizationForm.FormC),
+        @"(?<besideDash> +(?=[—-])|(?<=[—-]) +)|\s+", match =>
+            match.Groups["besideDash"].Success ? match.Value : " ").Trim();
 
     internal static string NormalizeOcrName(string value)
     {
@@ -554,13 +559,17 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
 
     public static string NormalizeDesignation(string value, bool ocr = false)
     {
-        var normalized = NormalizeName(value).Replace('‐', '-').Replace('–', '-').Replace('—', '-');
+        var normalized = NormalizeWhitespace(value).Replace('‐', '-').Replace('–', '-');
         normalized = Regex.Replace(normalized, @"\s*([.\-])\s*", "$1");
+        normalized = NormalizeDashes(normalized);
         return ocr ? Regex.Replace(normalized, @"(?<=\.)([OОoо0-9]+)(?=\.|-|\u2012|\s|$)",
             m => m.Value.Replace('O', '0').Replace('О', '0').Replace('o', '0').Replace('о', '0')) : normalized;
     }
 
     private static bool HasBothFields(Candidate candidate) => candidate.Designation.Length > 0 && candidate.Name.Length > 0;
+
+    private static bool ValidRecognizedPair(string designation, string name) =>
+        RenameService.FileName(designation, name, "_", out _, requireName: true) is not null;
 
     private static bool ContainsSmallerStamp(Area outer, Area inner)
     {

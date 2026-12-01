@@ -17,6 +17,7 @@ public sealed class SettingsTests : IDisposable
         first.ScannerCreatedAfter = DateTimeOffset.Now.AddHours(-3);
         first.SplitScanBatches = true;
         first.AutoPrepareScans = true;
+        first.RequireName = true;
         await first.SaveSettingsAsync();
         Assert.True(File.Exists(SettingsFile));
 
@@ -33,6 +34,7 @@ public sealed class SettingsTests : IDisposable
         Assert.Equal(first.ScannerCreatedAfter, restored.ScannerCreatedAfter);
         Assert.True(restored.SplitScanBatches);
         Assert.True(restored.AutoPrepareScans);
+        Assert.True(restored.RequireName);
         Assert.Contains("Saved template", (await restored.LoadRecognitionOptionsAsync()).Templates!.Select(t => t.Name));
     }
 
@@ -71,6 +73,7 @@ public sealed class SettingsTests : IDisposable
         model.SetScannerFolder(folder);
         model.ScannerWatchEnabled = true;
         model.AutoPrepareScans = true;
+        model.RequireName = true;
         await model.SaveSettingsAsync();
         model.SeparatorInput = "_уу";
         await model.ResetSettingsAsync();
@@ -142,6 +145,7 @@ public sealed class SettingsTests : IDisposable
     private static void AssertDefaults(MainViewModel model)
     {
         Assert.False(model.AutoPrepareScans);
+        Assert.False(model.RequireName);
         Assert.Equal(0, model.ThemeIndex);
         Assert.Equal("_", model.SeparatorInput);
         Assert.Null(model.SeparatorError);

@@ -179,6 +179,7 @@ public sealed partial class MainWindow : Window
         CancelButton.Visibility = ViewModel.Busy && ViewModel.IsAnalyzing ? Visibility.Visible : Visibility.Collapsed;
         RenameButton.IsEnabled = available && ViewModel.Rows.Any(row => !row.InMergeProposal) && ViewModel.SeparatorError is null;
         SeparatorInput.IsEnabled = available;
+        RequireNameCheckBox.IsEnabled = available;
         SettingsContainer.IsEnabled = available;
         SaveSettingsButton.IsEnabled = available && ViewModel.SeparatorError is null;
         UndoButton.IsEnabled = available && ViewModel.CanUndo;
@@ -633,6 +634,16 @@ public sealed partial class MainWindow : Window
         await ViewModel.MergeAsync(proposal);
     }
 
+    private void NormalizeFieldDashes(TextBox sender, TextBoxTextChangingEventArgs args)
+    {
+        var normalized = DrawingAnalyzer.NormalizeDashes(sender.Text);
+        if (normalized == sender.Text) return;
+        var start = sender.SelectionStart;
+        var length = sender.SelectionLength;
+        sender.Text = normalized;
+        sender.Select(start, length);
+    }
+
     private void MergeFieldsChanged(object sender, RoutedEventArgs e)
     {
         if (CanChangeDocuments && current?.MergeEligible == true) ViewModel.RefreshMergeProposals();
@@ -683,7 +694,8 @@ public sealed partial class MainWindow : Window
         }
         if (e.PropertyName == nameof(DocumentRow.AvailableAlignments)) UpdateDeskewButton();
         if (e.PropertyName == nameof(DocumentRow.SheetNumberText)) UpdateCommands();
-        if (e.PropertyName is nameof(DocumentRow.Designation) or nameof(DocumentRow.DocumentName) or nameof(DocumentRow.HasDocumentName))
+        if (e.PropertyName is nameof(DocumentRow.Designation) or nameof(DocumentRow.DocumentName) or
+            nameof(DocumentRow.HasDocumentName) or nameof(DocumentRow.RequireName))
             UpdateRegionGuidance();
     }
 
@@ -1031,7 +1043,7 @@ public sealed partial class MainWindow : Window
             (result.Status == RecognitionStatus.Missing ||
                 result.Candidates is [{ } candidate] &&
                 (string.IsNullOrWhiteSpace(candidate.Designation) || string.IsNullOrWhiteSpace(candidate.Name))) &&
-            (string.IsNullOrWhiteSpace(row.Designation) || (!row.HasDocumentName &&
+            (string.IsNullOrWhiteSpace(row.Designation) || (row.RequireName && !row.HasDocumentName &&
                 row.SelectedCandidate?.Regions.Name.IsValid != false));
         ManualRegionsNotice.IsOpen = RegionControls.Visibility == Visibility.Visible &&
             RegionActions.Visibility == Visibility.Collapsed && needsFields;

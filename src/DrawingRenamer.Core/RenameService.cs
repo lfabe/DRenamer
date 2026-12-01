@@ -10,6 +10,7 @@ public enum MoveStatus { Skipped, Failed, Pending, Moved, UndoPending, Undone, C
 public sealed record RenameRequest(string Source, string Designation, string Name)
 {
     public string Separator { get; init; } = "_";
+    public bool RequireName { get; init; }
     public string? ExpectedHash { get; init; }
     public IReadOnlyDictionary<int, int>? PageRotations { get; init; }
     public IReadOnlyDictionary<int, PageAlignment>? PageAlignments { get; init; }
@@ -46,13 +47,19 @@ public sealed class RenameService(string journalPath, DiagnosticLog? log = null)
     public static string? FileName(string designation, string name, out string? error) =>
         FileName(designation, name, "_", out error);
 
-    public static string? FileName(string designation, string name, string separator, out string? error)
+    public static string? FileName(string designation, string name, string separator, out string? error) =>
+        FileName(designation, name, separator, out error, requireName: false);
+
+    public static string? FileName(string designation, string name, string separator, out string? error, bool requireName)
     {
         error = SeparatorError(separator);
         if (error is not null) return null;
-        var title = DocumentTypeName.ForFileName(name);
+        designation = DrawingAnalyzer.NormalizeDashes(designation);
+        var missingName = string.IsNullOrWhiteSpace(name);
+        var title = missingName ? null : DocumentTypeName.ForFileName(DrawingAnalyzer.NormalizeDashes(name));
         var fieldErrors = new[] { FieldError(designation, "Обозначение"),
-            title is null ? null : FieldError(title, "Наименование", allowLowercase: true) };
+            missingName && requireName ? "Заполните графу «Наименование». Если наименование не требуется, снимите флажок «Требовать наименование» в настройках."
+                : title is null ? null : FieldError(title, "Наименование", allowLowercase: true) };
         if (fieldErrors.Any(message => message is not null))
         {
             error = string.Join(" ", fieldErrors.Where(message => message is not null));
@@ -96,7 +103,7 @@ public sealed class RenameService(string journalPath, DiagnosticLog? log = null)
         var forbidden = value.EnumerateRunes()
             .Select(symbol => symbol.Value switch
             {
-                >= 'A' and <= 'Z' or >= 'А' and <= 'Я' or 'Ё' or >= '0' and <= '9' or '.' or ' ' or '‒' => null,
+                >= 'A' and <= 'Z' or >= 'А' and <= 'Я' or 'Ё' or >= '0' and <= '9' or '.' or ' ' or '-' or '‒' => null,
                 >= 'a' and <= 'z' or >= 'а' and <= 'я' or 'ё' => allowLowercase ? null : "строчные буквы",
                 '_' or '№' when allowLowercase => null,
                 _ when Rune.IsWhiteSpace(symbol) || Rune.GetUnicodeCategory(symbol) is UnicodeCategory.Control or UnicodeCategory.Format
@@ -115,7 +122,7 @@ public sealed class RenameService(string journalPath, DiagnosticLog? log = null)
         var destinationMissing = destination is not null && !Directory.Exists(destination);
         var items = requests.Select(r =>
         {
-            var name = FileName(r.Designation, r.Name, r.Separator, out var error);
+            var name = FileName(r.Designation, r.Name, r.Separator, out var error, r.RequireName);
             var source = Path.GetFullPath(r.Source);
             var target = name is null ? null : Path.Combine(destination ?? Path.GetDirectoryName(source)!, name);
             return (Source: source, Target: target, Error: error, HasAlignment: r.PageAlignments?.Count > 0);
