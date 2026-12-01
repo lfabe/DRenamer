@@ -608,6 +608,29 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Fact]
+    public async Task CancellingAnalysisGroupsCompletedPagesAndRetryAddsTheRemainingPage()
+    {
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { OcrEnabled = false };
+        var files = Enumerable.Range(1, 3).Select(number => Pdf(NumberedSheet("ABCD.123456.001", number))).ToArray();
+        await model.AddDocumentsAsync(files);
+        void CancelAfterTwoPages(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(model.Progress) && model.Rows.Count(row => row.AnalyzedPageCount == 1) == 2)
+                model.CancelCommand.Execute(null);
+        }
+        model.PropertyChanged += CancelAfterTwoPages;
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        model.PropertyChanged -= CancelAfterTwoPages;
+
+        var completed = model.Rows.Take(2).ToArray();
+        Assert.Equal(completed, Assert.Single(model.MergeProposals).Pages);
+        Assert.False(model.Rows[2].MergeEligible);
+
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Equal(model.Rows.ToArray(), Assert.Single(model.MergeProposals).Pages);
+    }
+
+    [Fact]
     public async Task AutomaticMergeCanBeDeclinedAndThePagesRenamedSeparately()
     {
         using var renamer = new RenameService(Path.Combine(folder, "declined-history.json"));

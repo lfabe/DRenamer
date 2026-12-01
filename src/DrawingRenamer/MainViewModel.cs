@@ -718,6 +718,7 @@ public sealed partial class MainViewModel : ObservableObject
                         row.ObserveVersion(await Task.Run(() => ReadVersion(row.Source)));
                     if (keepConfirmed && row.AvailableAlignments is not null)
                     {
+                        row.MergeEligible = row.AnalyzedPageCount == 1;
                         Progress = 100d * (index + 1) / batch.Length;
                         continue;
                     }
@@ -766,10 +767,10 @@ public sealed partial class MainViewModel : ObservableObject
                         row.Diagnostic = preparation.Message;
                         row.RefreshSavedPreview();
                     }
+                    row.MergeEligible = row.AnalyzedPageCount == 1;
                     processed++;
                     Progress = 100d * (index + 1) / batch.Length;
                 }
-                foreach (var row in batch) row.MergeEligible = row.AnalyzedPageCount == 1;
                 RefreshMergeProposals();
                 analysisClock.Stop();
                 var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
