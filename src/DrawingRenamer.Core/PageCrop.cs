@@ -3,6 +3,7 @@ namespace DrawingRenamer;
 public sealed record PageCrop(string Format, int WidthMm, int HeightMm, Area Bounds, int Turns, bool HasOutsideInk)
 {
     public bool RequiresReview { get; init; }
+    public bool Horizontal { get; init; }
     internal const double PointsPerMm = 72d / 25.4;
 
     public Area Map(Area region) => Area.Between(
@@ -64,7 +65,7 @@ internal static class DrawingFrameCrop
     ];
 
     internal static PageCrop? Find(Raster raster, double widthPt, double heightPt, int turns, Area? stamp, CancellationToken token,
-        bool checkContent = true, bool recover = false)
+        bool checkContent = true, bool recover = false, bool horizontal = false)
     {
         var (w, h) = (raster.Width, raster.Height);
         if (Math.Min(w, h) < 160 || widthPt <= 0 || heightPt <= 0) return null;
@@ -98,26 +99,29 @@ internal static class DrawingFrameCrop
             if (frameW < .48 * w || frameH < .48 * h) continue;
             var widthMm = frameW * widthPt / w / PageCrop.PointsPerMm;
             var heightMm = frameH * heightPt / h / PageCrop.PointsPerMm;
-            var paper = ClosestFormat(widthMm, heightMm, recover);
+            var paper = ClosestFormat(widthMm, heightMm, recover, horizontal);
             if (paper is not { } format) continue;
-            var mmX = frameW / (format.Width - 25d);
-            var mmY = frameH / (format.Height - 10d);
-            var bounds = new Area((l.Position - 20 * mmX) / w, (t.Position - 5 * mmY) / h,
+            var leftMargin = horizontal ? 5 : 20;
+            var topMargin = horizontal ? 20 : 5;
+            var mmX = frameW / (format.Width - leftMargin - 5d);
+            var mmY = frameH / (format.Height - topMargin - 5d);
+            var bounds = new Area((l.Position - leftMargin * mmX) / w, (t.Position - topMargin * mmY) / h,
                 format.Width * mmX / w, format.Height * mmY / h);
             if (checkContent && CutsDrawing(bounds)) continue;
 
             // A parallel outer rule at the expected margin supports the inside rule, never the outer one.
-            var outside = CountNear(left, l.Position - 20 * mmX, w) + CountNear(right, r.Position + 5 * mmX, w) +
-                CountNear(top, t.Position - 5 * mmY, h) + CountNear(bottom, b.Position + 5 * mmY, h);
-            var inside = CountNear(left, l.Position + 20 * mmX, w) + CountNear(right, r.Position - 5 * mmX, w) +
-                CountNear(top, t.Position + 5 * mmY, h) + CountNear(bottom, b.Position - 5 * mmY, h);
+            var outside = CountNear(left, l.Position - leftMargin * mmX, w) + CountNear(right, r.Position + 5 * mmX, w) +
+                CountNear(top, t.Position - topMargin * mmY, h) + CountNear(bottom, b.Position + 5 * mmY, h);
+            var inside = CountNear(left, l.Position + leftMargin * mmX, w) + CountNear(right, r.Position - 5 * mmX, w) +
+                CountNear(top, t.Position + topMargin * mmY, h) + CountNear(bottom, b.Position - 5 * mmY, h);
             var stampError = stamp is { IsValid: true } block
                 ? Math.Abs(block.Right - (double)r.Position / w) + Math.Abs(block.Bottom - (double)b.Position / h) : 0;
             var stampMatches = stamp is { IsValid: true } && stampError < .025;
             var corners = Corner(l.Position, t.Position, 1, 1) + Corner(r.Position, t.Position, -1, 1) +
                 Corner(l.Position, b.Position, 1, -1) + Corner(r.Position, b.Position, -1, -1);
             var outerError = Math.Abs(Math.Log(format.Width / widthMm)) + Math.Abs(Math.Log(format.Height / heightMm));
-            var innerError = Math.Abs(Math.Log((format.Width - 25d) / widthMm)) + Math.Abs(Math.Log((format.Height - 10d) / heightMm));
+            var innerError = Math.Abs(Math.Log((format.Width - leftMargin - 5d) / widthMm)) +
+                Math.Abs(Math.Log((format.Height - topMargin - 5d) / heightMm));
             if (recover ? outside - inside < 2 || !SupportsSides(raster, l.Position, r.Position, t.Position, b.Position, token)
                 : corners < 3 || (outside == 0 &&
                 (inside > 0 || outerError < innerError || bounds.X < -.007 || bounds.Y < -.007 ||
@@ -129,7 +133,7 @@ internal static class DrawingFrameCrop
                 Math.Abs(Math.Log(format.Height * PageCrop.PointsPerMm / heightPt)));
             if (score <= bestScore) continue;
             bestScore = score;
-            best = new(format.Name, format.Width, format.Height, bounds, turns, false) { RequiresReview = recover };
+            best = new(format.Name, format.Width, format.Height, bounds, turns, false) { RequiresReview = recover, Horizontal = horizontal };
         }
         return best is null ? null : best with { HasOutsideInk = checkContent && ContainsOutsideInk(best.Bounds) };
 
@@ -298,7 +302,7 @@ internal static class DrawingFrameCrop
         return raster.Pixels[p] + raster.Pixels[p + 1] + raster.Pixels[p + 2];
     }
 
-    private static Format? ClosestFormat(double frameWidth, double frameHeight, bool recover)
+    private static Format? ClosestFormat(double frameWidth, double frameHeight, bool recover, bool horizontal)
     {
         Format? best = null;
         var distance = double.PositiveInfinity;
@@ -311,8 +315,8 @@ internal static class DrawingFrameCrop
 
         void Consider(Format format)
         {
-            var x = Math.Log((format.Width - 25d) / frameWidth);
-            var y = Math.Log((format.Height - 10d) / frameHeight);
+            var x = Math.Log((format.Width - (horizontal ? 10d : 25d)) / frameWidth);
+            var y = Math.Log((format.Height - (horizontal ? 25d : 10d)) / frameHeight);
             if (Math.Abs(x - y) > Math.Log(recover ? 1.12 : 1.04) || Math.Max(Math.Abs(x), Math.Abs(y)) > Math.Log(1.35)) return;
             var score = Math.Abs(x) + Math.Abs(y) + 2 * Math.Abs(x - y);
             if (score >= distance) return;

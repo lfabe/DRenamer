@@ -351,7 +351,15 @@
                         </Grid>
                     </Border>
                     <StackPanel Grid.Row="2" Spacing="5">
-                    <Button x:Name="CropButton" Content="Обрезать по основной рамке" Click="ToggleCrop" IsEnabled="False"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="CropButton" Content="Найти границу обрезки" Click="ToggleCrop" IsEnabled="False"/>
+                        <ComboBox x:Name="CropOrientation" SelectedIndex="0" MinWidth="160" IsEnabled="False"
+                                  SelectionChanged="CropOrientationChanged" AutomationProperties.Name="Ориентация обрезки"
+                                  ToolTipService.ToolTip="Вертикальная: поле 20 мм слева. Горизонтальная: поле 20 мм сверху. Остальные поля — по 5 мм.">
+                            <ComboBoxItem Content="Вертикальная"/>
+                            <ComboBoxItem Content="Горизонтальная"/>
+                        </ComboBox>
+                    </StackPanel>
                     <StackPanel x:Name="RegionControls" Spacing="5" Visibility="Collapsed">
                         <InfoBar x:Name="ManualRegionsNotice" Severity="Warning" IsClosable="False"
                                  Title="Нужно уточнить графы" Message="Обведите графы на листе или заполните поля ниже.">

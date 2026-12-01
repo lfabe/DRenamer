@@ -159,15 +159,16 @@ public sealed class PdfRenderer
         return alignment with { IsEstimated = found.IsEstimated && alignment.Angle != 0 };
     }
 
-    public PageCrop? FindPageCrop(Stream input, int number, int turns, PageAlignment alignment, Area? stamp, CancellationToken token)
+    public PageCrop? FindPageCrop(Stream input, int number, int turns, PageAlignment alignment, Area? stamp, CancellationToken token,
+        bool horizontal = false)
     {
         var raster = WithDocument(input, document => RenderPage(document, number, Area.Full, 2300, token, turns), token);
         var (width, height) = PageSize(input, number, token);
         if ((turns & 1) != 0) (width, height) = (height, width);
         var upright = PageCrop.Resample(raster, Area.Full, raster.Width, raster.Height, alignment, token);
         var block = stamp is { IsValid: true } hint ? alignment.Bounds(hint.Rotate(turns), raster.Width, raster.Height) : (Area?)null;
-        var crop = DrawingFrameCrop.Find(upright, width, height, turns, block, token) ??
-            DrawingFrameCrop.Find(upright, width, height, turns, block, token, recover: true);
+        var crop = DrawingFrameCrop.Find(upright, width, height, turns, block, token, horizontal: horizontal) ??
+            DrawingFrameCrop.Find(upright, width, height, turns, block, token, recover: true, horizontal: horizontal);
         return crop is not null && alignment.IsEstimated ? crop with { RequiresReview = true } : crop;
     }
 

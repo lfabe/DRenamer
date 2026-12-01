@@ -708,7 +708,8 @@ public sealed partial class MainViewModel : ObservableObject
                             SavedPageAlignments = savedPageAlignments }, operation.Token));
                     (Dictionary<int, PageAlignment> Edits, string Message)? prepared =
                         prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null ? await Task.Run(() =>
-                        PrepareScanPages(row.Source, result, operation.Token), operation.Token) : null;
+                        PrepareScanPages(row.Source, result, row.SourceHash is null || row.SourceHash == result.SourceHash
+                            ? row.HorizontalCropPages.ToHashSet() : [], operation.Token), operation.Token) : null;
                     operation.Token.ThrowIfCancellationRequested();
                     if (requireReview && result.Status == RecognitionStatus.Ready)
                         result = result with { Status = RecognitionStatus.Review, Diagnostic = "Проверьте обе графы и подтвердите значения." };
@@ -761,7 +762,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     private (Dictionary<int, PageAlignment> Edits, string Message) PrepareScanPages(
-        string path, RecognitionResult result, CancellationToken token)
+        string path, RecognitionResult result, IReadOnlySet<int> horizontalPages, CancellationToken token)
     {
         var edits = new Dictionary<int, PageAlignment>();
         var cropped = 0;
@@ -784,7 +785,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (alignment.Angle != 0) edits[number] = alignment;
                 try
                 {
-                    var crop = renderer.FindPageCrop(input, number, turn, alignment, stamp, token);
+                    var crop = renderer.FindPageCrop(input, number, turn, alignment, stamp, token, horizontalPages.Contains(number));
                     if (crop is null || crop.HasOutsideInk && !crop.RequiresReview) continue;
                     edits[number] = alignment with { Crop = crop };
                     if (crop.RequiresReview) recovered++;

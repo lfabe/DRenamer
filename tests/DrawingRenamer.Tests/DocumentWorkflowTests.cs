@@ -45,6 +45,45 @@ public sealed class DocumentWorkflowTests : IDisposable
         Assert.Equal(2, Assert.Single(row.Request.PageAlignments!).Key);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChangingCropOrientationDiscardsTheOldCropAndKeepsTextAndOtherPages(bool confirmed)
+    {
+        var row = ConfirmedRow("orientation.pdf");
+        var crop = new PageCrop("А4", 210, 297, new(.05, .05, .9, .9), 0, false);
+        row.PendingPageCrops[2] = crop;
+        row.PageAlignments[1] = new(1.2, 1);
+        if (confirmed) row.PageAlignments[1] = row.PageAlignments[1] with { Crop = crop };
+        else row.PendingPageCrops[1] = crop;
+        Assert.True(row.SetCropOrientation(1, horizontal: true));
+        Assert.Contains(1, row.HorizontalCropPages);
+        Assert.DoesNotContain(2, row.HorizontalCropPages);
+        Assert.False(row.Confirmed);
+        Assert.Equal("Проверить", row.Status);
+        Assert.False(row.PendingPageCrops.ContainsKey(1));
+        Assert.Same(crop, row.PendingPageCrops[2]);
+        Assert.Null(row.PageAlignments[1].Crop);
+        Assert.Equal(1.2, row.PageAlignments[1].Angle);
+        Assert.Equal("A", row.Designation);
+        Assert.Equal("PART", row.DocumentName);
+        row.SetCropOrientation(1, horizontal: false);
+        Assert.Empty(row.HorizontalCropPages);
+    }
+
+    [Fact]
+    public void CropOrientationSurvivesFirstAnalysisAndIsClearedWhenPdfChanges()
+    {
+        var row = new DocumentRow(Path.Combine(folder, "orientation.pdf"));
+        row.SetCropOrientation(1, horizontal: true);
+        row.Apply(new(RecognitionStatus.Review, 1, [], "") { SourceHash = "first-version" });
+        Assert.Contains(1, row.HorizontalCropPages);
+        row.Apply(new(RecognitionStatus.Review, 1, [], "") { SourceHash = "first-version" });
+        Assert.Contains(1, row.HorizontalCropPages);
+        row.Apply(new(RecognitionStatus.Review, 1, [], "") { SourceHash = "changed-version" });
+        Assert.Empty(row.HorizontalCropPages);
+    }
+
     [Fact]
     public void ContinuationConfirmationAllowsNoNameAndStillValidatesEnteredFields()
     {

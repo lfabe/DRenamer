@@ -50,6 +50,7 @@ public sealed partial class MainWindow : Window
     private readonly HashSet<DocumentRow> pendingGroupToggles = [];
     private readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
     private bool updatingAllChecks;
+    private bool syncingCropOrientation;
     private Border? movingHeader;
     private DocumentRow? queueDragSource;
     private DocumentRow? queueDropTarget;
@@ -814,6 +815,10 @@ public sealed partial class MainWindow : Window
 
     private void UpdateDeskewButton()
     {
+        syncingCropOrientation = true;
+        CropOrientation.SelectedIndex = current?.HorizontalCropPages.Contains(page) == true ? 1 : 0;
+        syncingCropOrientation = false;
+        CropOrientation.IsEnabled = CanChangeDocuments && PageImage.Source is not null && cropSearch is null && !dragStart.HasValue;
         var alignment = Alignment;
         var cropped = alignment.Crop is not null;
         var pending = current?.PendingPageCrops.ContainsKey(page) == true;
@@ -869,7 +874,7 @@ public sealed partial class MainWindow : Window
 
     private async void ToggleCrop(object sender, RoutedEventArgs e)
     {
-        if (current is not { SourceHash: { } hash } row || !CropButton.IsEnabled || dragStart.HasValue) return;
+        if (current is not { SourceHash: not null } row || !CropButton.IsEnabled || dragStart.HasValue) return;
         var alignment = Alignment;
         var number = page;
         if (row.PendingPageCrops.Remove(number))
@@ -888,6 +893,35 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        await FindCropAsync();
+    }
+
+    private async void CropOrientationChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (syncingCropOrientation || current is not { } row || !CanChangeDocuments) return;
+        var number = page;
+        var horizontal = CropOrientation.SelectedIndex == 1;
+        var wasCropped = Alignment.Crop is not null;
+        row.SetCropOrientation(number, horizontal);
+        if (wasCropped) await SelectPageAsync(number);
+        else
+        {
+            PaintRegions();
+            FitSheet();
+            UpdateCommands();
+        }
+        if (current != row || page != number || row.HorizontalCropPages.Contains(number) != horizontal) return;
+        if (CropButton.IsEnabled) await FindCropAsync();
+        else ViewModel.Message = horizontal ? "Поле 20 мм сверху, остальные — по 5 мм." : "Поле 20 мм слева, остальные — по 5 мм.";
+    }
+
+    private async Task FindCropAsync()
+    {
+        if (current is not { SourceHash: { } hash } row || !CanChangeDocuments || cropSearch is not null) return;
+        var number = page;
+        var alignment = Alignment;
+        var horizontal = row.HorizontalCropPages.Contains(number);
+
         var path = row.Source;
         var turn = PreviewTurn;
         var hint = CurrentStamp;
@@ -900,10 +934,11 @@ public sealed partial class MainWindow : Window
             {
                 using var input = File.OpenRead(path);
                 if (RenameService.Hash(input) != hash) throw new InvalidDataException("PDF изменился. Откройте лист заново.");
-                return renderer.FindPageCrop(input, number, turn, alignment, hint, operation.Token);
+                return renderer.FindPageCrop(input, number, turn, alignment, hint, operation.Token, horizontal);
             }, operation.Token);
             operation.Token.ThrowIfCancellationRequested();
-            if (current != row || number != page || turn != PreviewTurn || alignment != Alignment) return;
+            if (current != row || number != page || turn != PreviewTurn || alignment != Alignment ||
+                row.HorizontalCropPages.Contains(number) != horizontal) return;
             if (crop is null)
             {
                 ViewModel.Message = "Не удалось уверенно найти основную рамку и подобрать формат. Проверьте ориентацию и перекос листа.";
@@ -916,7 +951,8 @@ public sealed partial class MainWindow : Window
             FitSheet();
             var warning = crop.HasOutsideInk ? " · За границей есть видимые отметки. Проверьте результат." : "";
             if (crop.RequiresReview) warning += " · Рамка восстановлена по сохранившимся сторонам. Проверьте контур и формат.";
-            ViewModel.Message = $"Предложение обрезки {crop.Format} · {crop.WidthMm} × {crop.HeightMm} мм · Поля 20/5/5/5 мм{warning} · Нажмите «Подтвердить».";
+            var margins = horizontal ? "Поле 20 мм сверху, остальные — по 5 мм" : "Поле 20 мм слева, остальные — по 5 мм";
+            ViewModel.Message = $"Предложение обрезки {crop.Format} · {crop.WidthMm} × {crop.HeightMm} мм · {margins}{warning} · Нажмите «Подтвердить».";
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)

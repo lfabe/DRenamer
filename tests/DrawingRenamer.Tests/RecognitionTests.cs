@@ -1168,18 +1168,19 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0, 0)]
-    [InlineData(90, 3)]
-    public void CropNormalizesPdfPaperAndMarginsAndUndoRestoresOriginal(int rotation, int turn)
+    [InlineData(0, 0, false)]
+    [InlineData(90, 3, false)]
+    [InlineData(0, 0, true)]
+    [InlineData(90, 3, true)]
+    public void CropNormalizesPdfPaperAndMarginsAndUndoRestoresOriginal(int rotation, int turn, bool horizontal)
     {
-        var source = Pdf(new Page(650, 900, rotation, """
-            1.4 w 86.19 38.31 519.76 821.38 re S
-            0 0 1 rg 13 459 7 7 re f
-            """));
+        var frame = horizontal ? "1.4 w 44.05 38.31 561.90 778.45 re S" : "1.4 w 86.19 38.31 519.76 821.38 re S";
+        var source = Pdf(new Page(650, 900, rotation, frame + "\n0 0 1 rg 13 459 7 7 re f"));
         var renderer = new PdfRenderer();
         PageCrop crop;
         using (var input = File.OpenRead(source))
-            crop = Assert.IsType<PageCrop>(renderer.FindPageCrop(input, 1, turn, PageAlignment.Original, null, default));
+            crop = Assert.IsType<PageCrop>(renderer.FindPageCrop(input, 1, turn, PageAlignment.Original, null, default, horizontal));
+        Assert.Equal(horizontal, crop.Horizontal);
         var original = RenameService.Hash(source);
         var service = new RenameService(Path.Combine(folder, "history.json"));
         var request = new RenameRequest(source, "ABCD.123456.001", "Рама")
@@ -1203,9 +1204,9 @@ public sealed class RecognitionTests : IDisposable
         var right = Center(across, across[^1]);
         var top = Center(down, down[0]);
         var bottom = Center(down, down[^1]);
-        Assert.InRange(left * 210d / raster.Width, 19.7, 20.3);
+        Assert.InRange(left * 210d / raster.Width, (horizontal ? 5 : 20) - .3, (horizontal ? 5 : 20) + .3);
         Assert.InRange((raster.Width - right) * 210d / raster.Width, 4.7, 5.3);
-        Assert.InRange(top * 297d / raster.Height, 4.7, 5.3);
+        Assert.InRange(top * 297d / raster.Height, (horizontal ? 20 : 5) - .3, (horizontal ? 20 : 5) + .3);
         Assert.InRange((raster.Height - bottom) * 297d / raster.Height, 4.7, 5.3);
         Assert.Equal(MoveStatus.Undone, Assert.Single(service.Undo()).Status);
         Assert.Equal(original, RenameService.Hash(source));
@@ -1215,13 +1216,30 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Fact]
-    public void CropRejectsAnIncompleteDrawingFrame()
+    public async Task AutomaticPreparationRespectsTheSelectedCropOrientation()
+    {
+        var source = Pdf(new Page(650, 900, 0, "1.4 w 44.05 38.31 561.90 778.45 re S"));
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { AutoPrepareScans = true, OcrEnabled = false };
+        var row = new DocumentRow(source);
+        row.SetCropOrientation(1, horizontal: true);
+        model.Rows.Add(row);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Contains(1, row.HorizontalCropPages);
+        Assert.True(Assert.Single(row.PendingPageCrops).Value.Horizontal);
+        Assert.Null(row.PageAlignments.GetValueOrDefault(1).Crop);
+        Assert.False(row.Confirmed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CropRejectsAnIncompleteDrawingFrame(bool horizontal)
     {
         var path = Pdf(new Page(650, 900, 0, """
             1 w 86 38 m 606 38 l 606 860 l 86 860 l S
             """));
         using var input = File.OpenRead(path);
-        Assert.Null(new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default));
+        Assert.Null(new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default, horizontal));
     }
 
     [Theory]
@@ -1392,12 +1410,14 @@ public sealed class RecognitionTests : IDisposable
         Assert.Empty(row.PageAlignments);
     }
 
-    [Fact]
-    public void CropRejectsAFormatOutlineWithoutAnInnerDrawingFrame()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CropRejectsAFormatOutlineWithoutAnInnerDrawingFrame(bool horizontal)
     {
         var path = Pdf(new Page(650, 900, 0, "1 w 29 28 595.28 841.89 re S"));
         using var input = File.OpenRead(path);
-        Assert.Null(new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default));
+        Assert.Null(new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default, horizontal));
     }
 
     [Fact]

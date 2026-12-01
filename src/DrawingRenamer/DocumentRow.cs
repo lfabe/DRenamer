@@ -62,6 +62,28 @@ public sealed partial class DocumentRow : ObservableObject
     public Dictionary<int, int> PageRotations { get; } = [];
     internal Dictionary<int, PageAlignment> PageAlignments { get; } = [];
     internal Dictionary<int, PageCrop> PendingPageCrops { get; } = [];
+    internal HashSet<int> HorizontalCropPages { get; } = [];
+
+    internal bool SetCropOrientation(int page, bool horizontal)
+    {
+        var changed = horizontal ? HorizontalCropPages.Add(page) : HorizontalCropPages.Remove(page);
+        if (!changed) return false;
+        var hadCrop = PendingPageCrops.Remove(page);
+        if (PageAlignments.TryGetValue(page, out var alignment) && alignment.Crop is not null)
+        {
+            var leveling = alignment with { Crop = null };
+            if (leveling == PageAlignment.Original) PageAlignments.Remove(page);
+            else PageAlignments[page] = leveling;
+            hadCrop = true;
+        }
+        if (hadCrop)
+        {
+            Confirmed = false;
+            Status = "Проверить";
+            Diagnostic = "Ориентация обрезки изменена. Найдите границу заново и проверьте контур.";
+        }
+        return hadCrop;
+    }
     internal IReadOnlyDictionary<int, PageAlignment>? AvailableAlignments { get; private set; }
     internal void SetAvailableAlignments(IReadOnlyDictionary<int, PageAlignment>? alignments)
     {
@@ -95,6 +117,7 @@ public sealed partial class DocumentRow : ObservableObject
     {
         if (SourceHash != result.SourceHash)
         {
+            if (SourceHash is not null) HorizontalCropPages.Clear();
             PageRotations.Clear();
             PageAlignments.Clear();
             PendingPageCrops.Clear();
