@@ -568,8 +568,10 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
     {
         var normalized = NormalizeName(value);
         normalized = Regex.Replace(normalized, @"\s*([.\-])\s*", "$1");
-        return ocr ? Regex.Replace(normalized, @"(?<=\.)([OОoо0-9]+)(?=\.|-|\s|$)",
-            m => m.Value.Replace('O', '0').Replace('О', '0').Replace('o', '0').Replace('о', '0')) : normalized;
+        // After a hyphen an all-letter suffix may be intentional; require a digit before replacing O with zero.
+        return ocr ? Regex.Replace(normalized, @"(?<=[.\-])([OОoо0-9]+)(?=\.|-|\s|$)",
+            m => normalized[m.Index - 1] == '.' || m.Value.Any(char.IsDigit)
+                ? m.Value.Replace('O', '0').Replace('О', '0').Replace('o', '0').Replace('о', '0') : m.Value) : normalized;
     }
 
     private static bool HasBothFields(Candidate candidate) => candidate.Designation.Length > 0 && candidate.Name.Length > 0;

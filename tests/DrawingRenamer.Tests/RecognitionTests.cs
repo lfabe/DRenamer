@@ -1168,6 +1168,36 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, false)]
+    [InlineData(90, false)]
+    [InlineData(0, true)]
+    [InlineData(90, true)]
+    public void CropDoesNotTreatRegularSpecificationRowsAsEvidenceForAnInnerColumn(int rotation, bool withStamp)
+    {
+        var rows = string.Join("\n", Enumerable.Range(1, 57).Select(i =>
+            FormattableString.Invariant($"56.7 {14.2 + 14.17 * i} m 581.1 {14.2 + 14.17 * i} l S")));
+        var path = Pdf(new Page(595, 842, rotation, """
+            1 w 0 2.2 m 595 2.2 l S 0 839.8 m 595 839.8 l S
+            56.7 14.2 524.4 813.6 re S
+            73.7 14.2 m 73.7 827.8 l S
+            90.7 14.2 m 90.7 827.8 l S
+            113.4 14.2 m 113.4 827.8 l S
+            22.7 65 m 22.7 827.8 l S
+            """ + "\n" + rows));
+        using var input = File.OpenRead(path);
+        var turn = (4 - rotation / 90) & 3;
+        Area? stamp = withStamp ? new Area(56.7 / 595, (842 - 170d) / 842, 524.4 / 595, 155.8 / 842).Rotate(rotation / 90) : null;
+        var crop = Assert.IsType<PageCrop>(new PdfRenderer().FindPageCrop(input, 1, turn,
+            PageAlignment.Original, stamp, default));
+
+        Assert.Equal(("А4", 210, 297), (crop.Format, crop.WidthMm, crop.HeightMm));
+        var mainLeft = (56.7 - crop.Bounds.X * 595) / (crop.Bounds.Width * 595) * crop.WidthMm;
+        Assert.InRange(mainLeft, 19.7, 20.3);
+        Assert.InRange(crop.Bounds.Y * 842, -1, 1);
+        Assert.InRange(crop.Bounds.Bottom * 842, 841, 843);
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(90)]
     public void HorizontalCropMeasuresTheTopMarginFromTheMainFrameBelowAuxiliaryBoxes(int rotation)
@@ -2000,6 +2030,13 @@ public sealed class RecognitionTests : IDisposable
     [InlineData("ABC.O0123.O01", false, "ABC.O0123.O01")]
     [InlineData("AB.O1‒02", true, "AB.01-02")]
     [InlineData("AB.O1‒02", false, "AB.O1-02")]
+    [InlineData("ПЭ.ВР-О711.300.00.000", true, "ПЭ.ВР-0711.300.00.000")]
+    [InlineData("ПЭ.ВР-О711.300.00.000", false, "ПЭ.ВР-О711.300.00.000")]
+    [InlineData("АБ.ОП-O7O1.OO1-О2 СБ", true, "АБ.ОП-0701.001-02 СБ")]
+    [InlineData("AB.OO-ОО", true, "AB.00-ОО")]
+    [InlineData("AB-OP1.O1", true, "AB-OP1.01")]
+    [InlineData("AB-ОП1.О1", true, "AB-ОП1.01")]
+    [InlineData("AB-o71o.1o0.O01", true, "AB-0710.100.001")]
     public void DesignationNormalizationKeepsSourceCharactersUnlessOcr(string source, bool ocr, string expected) =>
         Assert.Equal(expected, DrawingAnalyzer.NormalizeDesignation(source, ocr));
 

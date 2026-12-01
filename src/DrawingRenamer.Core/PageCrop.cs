@@ -127,9 +127,9 @@ internal static class DrawingFrameCrop
                 : corners < 3 || (outside == 0 &&
                 (inside > 0 || outerError < innerError || bounds.X < -.007 || bounds.Y < -.007 ||
                 bounds.Right > 1.007 || bounds.Bottom > 1.007))) continue;
-            // A specification column can be as strong as the frame, but requires more distortion to fit the format.
+            // Dense table rows can imitate margin evidence; prefer the frame requiring less distortion for cropping.
             var score = l.Score + r.Score + t.Score + b.Score + .7 * corners + 1.7 * (outside - inside) +
-                (stampMatches ? 2.5 - 80 * stampError : 0) - 20 * Math.Abs(Math.Log(mmX / mmY)) -
+                (stampMatches ? 2.5 - 80 * stampError : 0) - (checkContent ? 80 : 20) * Math.Abs(Math.Log(mmX / mmY)) -
                 2 * (Math.Abs(Math.Log(format.Width * PageCrop.PointsPerMm / widthPt)) +
                 Math.Abs(Math.Log(format.Height * PageCrop.PointsPerMm / heightPt)));
             if (score <= bestScore) continue;
