@@ -791,6 +791,85 @@ public sealed class RecognitionTests : IDisposable
         Assert.InRange(alignment.Angle, degrees - .15, degrees + .15);
     }
 
+    [Theory]
+    [InlineData(-1.2, 0)]
+    [InlineData(0, 0)]
+    [InlineData(1.2, 90)]
+    public void DamagedMainFrameOffersEstimatedAlignmentAndACropForReview(double degrees, int rotation)
+    {
+        using var input = File.OpenRead(Pdf(DamagedDrawingFrame(degrees) with { Rotation = rotation }));
+        var renderer = new PdfRenderer();
+        var alignment = Assert.IsType<PageAlignment>(renderer.FindPageAlignment(input, 1, null, default));
+        Assert.Equal(degrees != 0, alignment.IsEstimated);
+        Assert.InRange(alignment.Angle, degrees - .15, degrees + .15);
+        var crop = Assert.IsType<PageCrop>(renderer.FindPageCrop(input, 1, (4 - rotation / 90) & 3, alignment, null, default));
+        Assert.True(crop.RequiresReview);
+        Assert.Equal(("А4", 297, 210), (crop.Format, crop.WidthMm, crop.HeightMm));
+    }
+
+    [Fact]
+    public void MainFrameAlignmentDoesNotRequireAFittingPaperFormat()
+    {
+        using var input = File.OpenRead(Pdf(DamagedDrawingFrame(1.2, 470)));
+        var renderer = new PdfRenderer();
+        var alignment = Assert.IsType<PageAlignment>(renderer.FindPageAlignment(input, 1, null, default));
+        Assert.True(alignment.IsEstimated);
+        Assert.InRange(alignment.Angle, 1.05, 1.35);
+        Assert.Null(renderer.FindPageCrop(input, 1, 0, alignment, null, default));
+    }
+
+    [Fact]
+    public void EstimatedAlignmentKeepsOcrOnTheOriginalImage()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "scan-recovered-frame.pdf");
+        var analyzer = new DrawingAnalyzer();
+        var options = new RecognitionOptions(true, "rus") { DetectPageAlignment = true };
+        var recovered = analyzer.Analyze(path, options, default);
+        Assert.True(recovered.PageAlignments![1].IsEstimated);
+        Assert.InRange(recovered.PageAlignments[1].Angle, 1.05, 1.35);
+        var original = analyzer.Analyze(path, options with
+        {
+            SavedPageAlignments = new Dictionary<string, IReadOnlySet<int>> { [recovered.SourceHash!] = new HashSet<int> { 1 } }
+        }, default);
+        var candidate = Assert.Single(recovered.Candidates);
+        Assert.Equal("АБВГ.123456.001", candidate.Designation);
+        Assert.Equal("Корпус основной", candidate.Name, ignoreCase: true);
+        Assert.Equal(original.Candidates, recovered.Candidates);
+    }
+
+    [Fact]
+    public async Task RecoveredCropIsOnlyAppliedAfterOperatorConfirmation()
+    {
+        var path = Pdf(DamagedDrawingFrame(1.2));
+        var hash = RenameService.Hash(path);
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { AutoPrepareScans = true, OcrEnabled = false };
+        var row = new DocumentRow(path);
+        model.Rows.Add(row);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.True(Assert.Single(row.PendingPageCrops).Value.RequiresReview);
+        Assert.Null(row.PageAlignments[1].Crop);
+        Assert.False(row.Confirmed);
+        Assert.Contains("Восстановленные рамки: 1", row.Diagnostic);
+        row.Designation = "ABCD.123456.001";
+        await model.ConfirmAsync(row);
+        Assert.True(row.Confirmed);
+        Assert.Empty(row.PendingPageCrops);
+        Assert.True(row.PageAlignments[1].Crop!.RequiresReview);
+        Assert.Equal(hash, RenameService.Hash(path));
+    }
+
+    private static Page DamagedDrawingFrame(double degrees, double height = 534)
+    {
+        FormattableString content = $"""
+            q 1 0 0 1 421 297.5 cm
+            {Math.Cos(degrees * Math.PI / 180):0.000000} {Math.Sin(degrees * Math.PI / 180):0.000000} {-Math.Sin(degrees * Math.PI / 180):0.000000} {Math.Cos(degrees * Math.PI / 180):0.000000} -421 -297.5 cm
+            1.4 w 9 12 814 {height + 30} re S
+            1.4 w 24 27 784 {height} re S
+            1 g 18 20 30 20 re f 18 {height + 16} 30 30 re f Q
+            """;
+        return new(842, 595, 0, FormattableString.Invariant(content));
+    }
+
     private static Page TiltedDrawingFrame(double degrees, int rotation = 0)
     {
         FormattableString transform = $"""
@@ -1638,11 +1717,13 @@ public sealed class RecognitionTests : IDisposable
         }
     }
 
-    [Fact]
-    public void GroupSpecificationUsesFirstSheetAndIgnoresPairsInContinuationTable()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(270)]
+    public async Task GroupSpecificationUsesFirstSheetAndIgnoresPairsInContinuationTable(int rotation)
     {
         var first = Sheet(842, 595, 0);
-        var continuation = ContinuationSheet(842, 595, 0, left: false);
+        var continuation = ContinuationSheet(842, 595, rotation, left: false);
         var path = Pdf(first, continuation with { Content = continuation.Content + """
 
             62 66 525 113 re S
@@ -1658,6 +1739,15 @@ public sealed class RecognitionTests : IDisposable
         Assert.Equal(1, candidate.Page);
         Assert.Equal("ABCD.123456.001", candidate.Designation);
         Assert.Equal("MAIN HOUSING", candidate.Name);
+        Assert.Equal(0, result.PageTurns![1]);
+        Assert.Equal((4 - rotation / 90) & 3, result.PageTurns[2]);
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { AutoPrepareScans = true, OcrEnabled = false };
+        var row = new DocumentRow(path);
+        model.Rows.Add(row);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Equal((4 - rotation / 90) & 3, row.PageRotations.GetValueOrDefault(2));
+        Assert.Equal("ABCD.123456.001", row.Designation);
+        Assert.Equal("MAIN HOUSING", row.DocumentName);
     }
 
     [Theory]

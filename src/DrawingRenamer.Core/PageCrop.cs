@@ -2,6 +2,7 @@ namespace DrawingRenamer;
 
 public sealed record PageCrop(string Format, int WidthMm, int HeightMm, Area Bounds, int Turns, bool HasOutsideInk)
 {
+    public bool RequiresReview { get; init; }
     internal const double PointsPerMm = 72d / 25.4;
 
     public Area Map(Area region) => Area.Between(
@@ -63,12 +64,12 @@ internal static class DrawingFrameCrop
     ];
 
     internal static PageCrop? Find(Raster raster, double widthPt, double heightPt, int turns, Area? stamp, CancellationToken token,
-        bool checkContent = true)
+        bool checkContent = true, bool recover = false)
     {
         var (w, h) = (raster.Width, raster.Height);
         if (Math.Min(w, h) < 160 || widthPt <= 0 || heightPt <= 0) return null;
-        var (left, right) = FindRules(vertical: true);
-        var (top, bottom) = FindRules(vertical: false);
+        var (left, right) = FindRules(raster, vertical: true, token);
+        var (top, bottom) = FindRules(raster, vertical: false, token);
         var inkW = w / 3;
         var inkH = h / 3;
         var inkStride = inkW + 1;
@@ -97,7 +98,7 @@ internal static class DrawingFrameCrop
             if (frameW < .48 * w || frameH < .48 * h) continue;
             var widthMm = frameW * widthPt / w / PageCrop.PointsPerMm;
             var heightMm = frameH * heightPt / h / PageCrop.PointsPerMm;
-            var paper = ClosestFormat(widthMm, heightMm);
+            var paper = ClosestFormat(widthMm, heightMm, recover);
             if (paper is not { } format) continue;
             var mmX = frameW / (format.Width - 25d);
             var mmY = frameH / (format.Height - 10d);
@@ -117,7 +118,8 @@ internal static class DrawingFrameCrop
                 Corner(l.Position, b.Position, 1, -1) + Corner(r.Position, b.Position, -1, -1);
             var outerError = Math.Abs(Math.Log(format.Width / widthMm)) + Math.Abs(Math.Log(format.Height / heightMm));
             var innerError = Math.Abs(Math.Log((format.Width - 25d) / widthMm)) + Math.Abs(Math.Log((format.Height - 10d) / heightMm));
-            if (corners < 3 || (outside == 0 &&
+            if (recover ? outside - inside < 2 || !SupportsSides(raster, l.Position, r.Position, t.Position, b.Position, token)
+                : corners < 3 || (outside == 0 &&
                 (inside > 0 || outerError < innerError || bounds.X < -.007 || bounds.Y < -.007 ||
                 bounds.Right > 1.007 || bounds.Bottom > 1.007))) continue;
             // A specification column can be as strong as the frame, but requires more distortion to fit the format.
@@ -127,12 +129,9 @@ internal static class DrawingFrameCrop
                 Math.Abs(Math.Log(format.Height * PageCrop.PointsPerMm / heightPt)));
             if (score <= bestScore) continue;
             bestScore = score;
-            best = new(format.Name, format.Width, format.Height, bounds, turns, false);
+            best = new(format.Name, format.Width, format.Height, bounds, turns, false) { RequiresReview = recover };
         }
         return best is null ? null : best with { HasOutsideInk = checkContent && ContainsOutsideInk(best.Bounds) };
-
-        static int CountNear(Rule[] rules, double position, int depth) =>
-            rules.Any(rule => Math.Abs(rule.Position - position) < Math.Max(3, .003 * depth)) ? 1 : 0;
 
         bool CutsDrawing(Area bounds)
         {
@@ -168,50 +167,6 @@ internal static class DrawingFrameCrop
             }
         }
 
-        (Rule[], Rule[]) FindRules(bool vertical)
-        {
-            var (depth, length) = vertical ? (w, h) : (h, w);
-            var first = new List<Rule>();
-            var last = new List<Rule>();
-            const int count = 100;
-            for (var p = 5; p < depth - 5; p++)
-            {
-                if (p > .28 * depth && p < .72 * depth) continue;
-                token.ThrowIfCancellationRequested();
-                var hits = 0;
-                var strength = 0;
-                for (var k = 0; k < count; k++)
-                {
-                    var along = (int)(length * (.23 + .54 * k / (count - 1)));
-                    var background = Math.Min(At(p - 4, along), At(p + 4, along));
-                    var center = At(p, along);
-                    var contrast = background - Math.Min(center, Math.Min(At(p - 1, along), At(p + 1, along)));
-                    if (contrast < 18) continue;
-                    hits++;
-                    strength += Math.Min(contrast, 150) + Math.Clamp(background - center, 0, 150);
-                }
-                if (hits >= 63)
-                    (p < depth / 2 ? first : last).Add(new(p, hits / 100d + strength / 40000d));
-            }
-            return (Distinct(first, true), Distinct(last, false));
-
-            int At(int p, int along) => vertical ? Light(p, along) : Light(along, p);
-            static Rule[] Distinct(List<Rule> rules, bool fromStart)
-            {
-                var best = new List<Rule>();
-                foreach (var rule in rules.OrderByDescending(r => r.Score))
-                {
-                    if (best.Any(previous => Math.Abs(previous.Position - rule.Position) <= 4)) continue;
-                    var center = rules.Where(candidate => Math.Abs(candidate.Position - rule.Position) <= 3 &&
-                        candidate.Score >= rule.Score - .025).Average(candidate => candidate.Position);
-                    best.Add(rule with { Position = (int)Math.Round(center) });
-                }
-                // Table rows must not displace faint frame rules nearest the paper edges.
-                var outside = fromStart ? best.OrderBy(rule => rule.Position) : best.OrderByDescending(rule => rule.Position);
-                return best.Take(8).Concat(outside.Take(8)).Distinct().ToArray();
-            }
-        }
-
         int Light(int x, int y)
         {
             if ((uint)x >= (uint)w || (uint)y >= (uint)h) return 765;
@@ -239,7 +194,111 @@ internal static class DrawingFrameCrop
         }
     }
 
-    private static Format? ClosestFormat(double frameWidth, double frameHeight)
+    private static (Rule[], Rule[]) FindRules(Raster raster, bool vertical, CancellationToken token)
+    {
+        var (w, h) = (raster.Width, raster.Height);
+        int Light(int x, int y) => PixelLight(raster, x, y);
+        var (depth, length) = vertical ? (w, h) : (h, w);
+        var first = new List<Rule>();
+        var last = new List<Rule>();
+        const int count = 100;
+        for (var p = 5; p < depth - 5; p++)
+        {
+            if (p > .28 * depth && p < .72 * depth) continue;
+            token.ThrowIfCancellationRequested();
+            var hits = 0;
+            var strength = 0;
+            for (var k = 0; k < count; k++)
+            {
+                var along = (int)(length * (.23 + .54 * k / (count - 1)));
+                var background = Math.Min(At(p - 4, along), At(p + 4, along));
+                var center = At(p, along);
+                var contrast = background - Math.Min(center, Math.Min(At(p - 1, along), At(p + 1, along)));
+                if (contrast < 18) continue;
+                hits++;
+                strength += Math.Min(contrast, 150) + Math.Clamp(background - center, 0, 150);
+            }
+            if (hits >= 63)
+                (p < depth / 2 ? first : last).Add(new(p, hits / 100d + strength / 40000d));
+        }
+        return (Distinct(first, true), Distinct(last, false));
+
+        int At(int p, int along) => vertical ? Light(p, along) : Light(along, p);
+        static Rule[] Distinct(List<Rule> rules, bool fromStart)
+        {
+            var best = new List<Rule>();
+            foreach (var rule in rules.OrderByDescending(r => r.Score))
+            {
+                if (best.Any(previous => Math.Abs(previous.Position - rule.Position) <= 4)) continue;
+                var center = rules.Where(candidate => Math.Abs(candidate.Position - rule.Position) <= 3 &&
+                    candidate.Score >= rule.Score - .025).Average(candidate => candidate.Position);
+                best.Add(rule with { Position = (int)Math.Round(center) });
+            }
+            // Table rows must not displace faint frame rules nearest the paper edges.
+            var outside = fromStart ? best.OrderBy(rule => rule.Position) : best.OrderByDescending(rule => rule.Position);
+            return best.Take(8).Concat(outside.Take(8)).Distinct().ToArray();
+        }
+    }
+
+    internal static bool SupportsAlignment(Raster raster, double widthPt, double heightPt, CancellationToken token)
+    {
+        var (left, right) = FindRules(raster, true, token);
+        var (top, bottom) = FindRules(raster, false, token);
+        var mmX = raster.Width * PageCrop.PointsPerMm / widthPt;
+        var mmY = raster.Height * PageCrop.PointsPerMm / heightPt;
+        foreach (var l in left)
+        foreach (var r in right)
+        foreach (var t in top)
+        foreach (var b in bottom)
+        {
+            token.ThrowIfCancellationRequested();
+            if (r.Position - l.Position < .65 * raster.Width || b.Position - t.Position < .65 * raster.Height) continue;
+            // Parallel outside rules identify the main frame even when its corners or format are damaged.
+            var outside = CountNear(left, l.Position - 20 * mmX, raster.Width) + CountNear(right, r.Position + 5 * mmX, raster.Width) +
+                CountNear(top, t.Position - 5 * mmY, raster.Height) + CountNear(bottom, b.Position + 5 * mmY, raster.Height);
+            var inside = CountNear(left, l.Position + 20 * mmX, raster.Width) + CountNear(right, r.Position - 5 * mmX, raster.Width) +
+                CountNear(top, t.Position + 5 * mmY, raster.Height) + CountNear(bottom, b.Position - 5 * mmY, raster.Height);
+            if (outside - inside >= 2 && SupportsSides(raster, l.Position, r.Position, t.Position, b.Position, token)) return true;
+        }
+        return false;
+    }
+
+    private static int CountNear(Rule[] rules, double position, int depth) =>
+        rules.Any(rule => Math.Abs(rule.Position - position) < Math.Max(3, .003 * depth)) ? 1 : 0;
+
+    private static bool SupportsSides(Raster raster, int left, int right, int top, int bottom, CancellationToken token)
+    {
+        return Side(left, top, right, top) && Side(left, bottom, right, bottom) &&
+            Side(left, top, left, bottom) && Side(right, top, right, bottom);
+
+        bool Side(int x1, int y1, int x2, int y2)
+        {
+            var hits = 0;
+            for (var i = 0; i < 64; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var part = .03 + .94 * i / 63;
+                var x = (int)Math.Round(x1 + (x2 - x1) * part);
+                var y = (int)Math.Round(y1 + (y2 - y1) * part);
+                for (var across = -3; across <= 3; across++)
+                    if (PixelLight(raster, x + (x1 == x2 ? across : 0), y + (y1 == y2 ? across : 0)) < 620)
+                    {
+                        hits++;
+                        break;
+                    }
+            }
+            return hits >= 42;
+        }
+    }
+
+    private static int PixelLight(Raster raster, int x, int y)
+    {
+        if ((uint)x >= (uint)raster.Width || (uint)y >= (uint)raster.Height) return 765;
+        var p = 4 * (x + y * raster.Width);
+        return raster.Pixels[p] + raster.Pixels[p + 1] + raster.Pixels[p + 2];
+    }
+
+    private static Format? ClosestFormat(double frameWidth, double frameHeight, bool recover)
     {
         Format? best = null;
         var distance = double.PositiveInfinity;
@@ -254,7 +313,7 @@ internal static class DrawingFrameCrop
         {
             var x = Math.Log((format.Width - 25d) / frameWidth);
             var y = Math.Log((format.Height - 10d) / frameHeight);
-            if (Math.Abs(x - y) > Math.Log(1.04) || Math.Max(Math.Abs(x), Math.Abs(y)) > Math.Log(1.35)) return;
+            if (Math.Abs(x - y) > Math.Log(recover ? 1.12 : 1.04) || Math.Max(Math.Abs(x), Math.Abs(y)) > Math.Log(1.35)) return;
             var score = Math.Abs(x) + Math.Abs(y) + 2 * Math.Abs(x - y);
             if (score >= distance) return;
             distance = score;

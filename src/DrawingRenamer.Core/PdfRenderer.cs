@@ -154,7 +154,9 @@ public sealed class PdfRenderer
         IReadOnlyList<TitleTemplate>? templates, CancellationToken token)
     {
         var slope = ScanDeskew.FindFrameSlope(raster, width, height, token);
-        return slope is { } found ? PageAlignment.ForScan(raster, -Math.Atan(found) * 180 / Math.PI, token) : null;
+        if (slope is not { } found) return null;
+        var alignment = PageAlignment.ForScan(raster, -Math.Atan(found.Slope) * 180 / Math.PI, token);
+        return alignment with { IsEstimated = found.IsEstimated && alignment.Angle != 0 };
     }
 
     public PageCrop? FindPageCrop(Stream input, int number, int turns, PageAlignment alignment, Area? stamp, CancellationToken token)
@@ -164,7 +166,9 @@ public sealed class PdfRenderer
         if ((turns & 1) != 0) (width, height) = (height, width);
         var upright = PageCrop.Resample(raster, Area.Full, raster.Width, raster.Height, alignment, token);
         var block = stamp is { IsValid: true } hint ? alignment.Bounds(hint.Rotate(turns), raster.Width, raster.Height) : (Area?)null;
-        return DrawingFrameCrop.Find(upright, width, height, turns, block, token);
+        var crop = DrawingFrameCrop.Find(upright, width, height, turns, block, token) ??
+            DrawingFrameCrop.Find(upright, width, height, turns, block, token, recover: true);
+        return crop is not null && alignment.IsEstimated ? crop with { RequiresReview = true } : crop;
     }
 
     private static unsafe void AlignPage(IntPtr document, int number, PageAlignment alignment, int turns)

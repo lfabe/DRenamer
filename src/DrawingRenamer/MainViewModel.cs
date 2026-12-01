@@ -718,6 +718,11 @@ public sealed partial class MainViewModel : ObservableObject
                     if (prepared is { } preparation)
                     {
                         row.PendingPageCrops.Clear();
+                        foreach (var (number, turn) in result.PageTurns ?? new Dictionary<int, int>())
+                        {
+                            if (turn == 0) row.PageRotations.Remove(number);
+                            else row.PageRotations[number] = turn;
+                        }
                         foreach (var (number, alignment) in preparation.Edits)
                         {
                             var leveling = alignment with { Crop = null };
@@ -760,6 +765,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var edits = new Dictionary<int, PageAlignment>();
         var cropped = 0;
+        var recovered = 0;
         try
         {
             using var input = File.OpenRead(path);
@@ -773,14 +779,15 @@ public sealed partial class MainViewModel : ObservableObject
                 var candidates = result.Candidates.Where(candidate => candidate.Page == number).ToArray();
                 var turns = candidates.Select(candidate => candidate.Turn).Distinct().ToArray();
                 if (turns.Length > 1) continue;
-                var turn = turns.FirstOrDefault();
+                var turn = turns.Length == 0 ? result.PageTurns?.GetValueOrDefault(number) ?? 0 : turns[0];
                 var stamp = candidates.FirstOrDefault()?.Regions.TitleBlock;
                 if (alignment.Angle != 0) edits[number] = alignment;
                 try
                 {
                     var crop = renderer.FindPageCrop(input, number, turn, alignment, stamp, token);
-                    if (crop is null || crop.HasOutsideInk) continue;
+                    if (crop is null || crop.HasOutsideInk && !crop.RequiresReview) continue;
                     edits[number] = alignment with { Crop = crop };
+                    if (crop.RequiresReview) recovered++;
                     cropped++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
@@ -797,6 +804,7 @@ public sealed partial class MainViewModel : ObservableObject
         var review = result.PageCount - cropped;
         log?.Info("ScanPreparation", $"Prepared. Source={path}; Cropped={cropped}; Review={review}");
         return (edits, $"Автоподготовка · Предложена обрезка листов: {cropped} · Проверьте обрезку вручную: {review}. " +
+            (recovered > 0 ? $"Восстановленные рамки: {recovered}. Проверьте стороны и формат перед подтверждением. " : "") +
             "Проверьте контур и графы. Обрезка применится после подтверждения и сохранится при переименовании или объединении.");
     }
 

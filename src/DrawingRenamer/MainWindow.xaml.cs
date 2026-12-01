@@ -627,8 +627,9 @@ public sealed partial class MainWindow : Window
     private async void MergeSelected(object sender, RoutedEventArgs e)
     {
         if (!CanChangeDocuments || sender is not Button { Tag: DocumentRow { MergeProposal: { } proposal } }) return;
-        if (proposal.Pages.Any(row => row.PageAlignments.GetValueOrDefault(1).Crop?.HasOutsideInk == true) &&
-            !await ConfirmDialog("Объединение с обрезкой", "На некоторых листах за границей обрезки замечены отметки. Объединить листы с выбранной обрезкой?", "Объединить"))
+        if (proposal.Pages.Any(row => row.PageAlignments.GetValueOrDefault(1).Crop is { } crop &&
+                (crop.HasOutsideInk || crop.RequiresReview)) &&
+            !await ConfirmDialog("Объединение с обрезкой", "На некоторых листах рамка восстановлена по сохранившимся сторонам или за границей обрезки замечены отметки. Проверьте контуры в предпросмотре. Объединить листы с выбранной обрезкой?", "Объединить"))
             return;
         await ViewModel.MergeAsync(proposal);
     }
@@ -830,7 +831,8 @@ public sealed partial class MainWindow : Window
         DeskewButton.IsChecked = applied;
         var label = applied ? "Отменить выравнивание листа" : "Выровнять лист";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DeskewButton, label);
-        ToolTipService.SetToolTip(DeskewButton, applied ? label : angle != 0 ? $"Выровнять лист ({Math.Abs(angle):0.00}°)"
+        var estimated = suggestions?.GetValueOrDefault(page).IsEstimated == true ? " · По сохранившимся сторонам рамки, проверьте результат" : "";
+        ToolTipService.SetToolTip(DeskewButton, applied ? label : angle != 0 ? $"Выровнять лист ({Math.Abs(angle):0.00}°){estimated}"
             : suggestions is null ? "Сначала нажмите «Распознать»."
             : frameKnown ? "Лист уже выровнен." : "Основная рамка не найдена.");
     }
@@ -913,6 +915,7 @@ public sealed partial class MainWindow : Window
             row.Diagnostic = "Проверьте контур обрезки и подтвердите значения.";
             FitSheet();
             var warning = crop.HasOutsideInk ? " · За границей есть видимые отметки. Проверьте результат." : "";
+            if (crop.RequiresReview) warning += " · Рамка восстановлена по сохранившимся сторонам. Проверьте контур и формат.";
             ViewModel.Message = $"Предложение обрезки {crop.Format} · {crop.WidthMm} × {crop.HeightMm} мм · Поля 20/5/5/5 мм{warning} · Нажмите «Подтвердить».";
         }
         catch (OperationCanceledException) { }
@@ -1117,7 +1120,7 @@ public sealed partial class MainWindow : Window
         CropOverlays.Children.Clear();
         if (Alignment.Crop is not null) return;
         if (current?.PendingPageCrops.TryGetValue(page, out var crop) == true)
-            Draw(crop.Bounds.Rotate((4 - PreviewTurn) & 3), Colors.DodgerBlue, true, CropOverlays);
+            Draw(crop.Bounds.Rotate((4 - PreviewTurn) & 3), crop.RequiresReview ? Colors.DarkOrange : Colors.DodgerBlue, true, CropOverlays);
         var recognized = current?.SelectedCandidate;
         var fields = recognized?.Page == page ? recognized.Regions : null;
         if ((stamp ?? fields?.TitleBlock) is { } block) Draw(block, Colors.DodgerBlue, true);
@@ -1293,6 +1296,8 @@ public sealed partial class MainWindow : Window
             if (cropped > 0) summary += $" Будет сохранена обрезка листов: {cropped}.";
             if (edits.Any(edit => edit.Crop?.HasOutsideInk == true))
                 summary += " На некоторых листах за границей обрезки замечены отметки.";
+            if (edits.Any(edit => edit.Crop?.RequiresReview == true))
+                summary += " На некоторых листах рамка восстановлена по сохранившимся сторонам. Проверьте контуры и формат в предпросмотре.";
             var details = skipped.Select(plan => $"{Path.GetFileName(plan.Source)}\n{plan.Message}")
                 .Concat(pending.Select(plan => string.Equals(plan.Source, plan.Target, StringComparison.OrdinalIgnoreCase)
                     ? $"{Path.GetFileName(plan.Source)}\nСохранить правки листов в этом PDF."

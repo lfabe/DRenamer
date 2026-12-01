@@ -29,6 +29,7 @@ public sealed record RecognitionResult(RecognitionStatus Status, int PageCount, 
 {
     public string? SourceHash { get; init; }
     public IReadOnlyDictionary<int, PageAlignment>? PageAlignments { get; init; }
+    public IReadOnlyDictionary<int, int>? PageTurns { get; init; }
 }
 
 public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
@@ -43,6 +44,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         var continuations = new List<Candidate>();
         var incomplete = new List<Candidate>();
         var sheetLayouts = new List<LocatedTitle>();
+        var layoutTurns = new List<(int Page, int Turn)>();
         var pageAlignments = options.DetectPageAlignment ? new Dictionary<int, PageAlignment>() : null;
         var recognitionViews = new Dictionary<int, (PageAlignment Alignment, double Width, double Height)>();
         var pages = 0;
@@ -82,7 +84,8 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                             {
                                 if (alreadyAligned?.Contains(number) == true) alignment = PageAlignment.Original;
                                 pageAlignments?.Add(number, alignment);
-                                if (options.OcrEnabled && isScan && alignment != PageAlignment.Original)
+                                // Estimated geometry is for operator review; keep the proven OCR view unchanged.
+                                if (options.OcrEnabled && isScan && !alignment.IsEstimated && alignment != PageAlignment.Original)
                                 {
                                     recognitionAlignment = alignment;
                                     recognitionViews[number] = (alignment, width, height);
@@ -105,6 +108,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                         found.AddRange(Find(rasterLines, width, height, templates, token));
                         if (page is null || page.NumberOfImages > 0) scan = raster;
                     }
+                    layoutTurns.AddRange(found.Where(title => title.Verified).Select(title => (number, title.Turn)));
                     if (options.ReadSheetNumber && pages == 1) sheetLayouts.AddRange(found);
                     if (found.FirstOrDefault(title => title.IsContinuation) is { } continuation)
                     {
@@ -181,6 +185,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                             turn => renderer.Render(path, number, Area.Full, 2300, token, turn, recognitionAlignment), token))
                             .DistinctBy(s => (s.Regions, s.Turn, s.Slope)))
                         {
+                            layoutTurns.Add((number, stamp.Turn));
                             if (options.ReadSheetNumber && pages == 1 && stamp.Regions.TitleBlock is { } bounds)
                                 sheetLayouts.Add(new(stamp.Template, bounds.Rotate(stamp.Turn), stamp.Turn, true));
                             var candidate = ReadText(sheet, number, stamp.Regions, stamp.Turn, false)
@@ -296,6 +301,8 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         };
         if (pageAlignments is not null && pageAlignments.Count < pages)
             diagnostic += " Основная рамка найдена не на всех листах. Автовыравнивание и обрезка этих листов недоступны.";
+        if (pageAlignments?.Values.Any(alignment => alignment.IsEstimated) == true)
+            diagnostic += " Наклон определён по сохранившимся сторонам основной рамки. Проверьте выравнивание и обрезку; текст прочитан с исходного изображения.";
         pairs = pairs.Select(candidate =>
         {
             if (!recognitionViews.TryGetValue(candidate.Page, out var view)) return candidate;
@@ -306,7 +313,12 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                 regions.TitleBlock is { } block ? Map(block) : null) };
         }).ToArray();
         log?.Info("Recognition", $"Completed. Source={path}; Status={status}; Pages={pages}; FailedPages={failed}; Candidates={pairs.Length}; ElapsedMs={clock.ElapsedMilliseconds}; {diagnostic}");
-        return new(status, pages, pairs, diagnostic) { SourceHash = sourceHash, PageAlignments = pageAlignments };
+        var pageTurns = matches.Concat(continuations).Concat(incomplete).GroupBy(candidate => candidate.Page)
+            .Where(group => group.Select(candidate => candidate.Turn).Distinct().Count() == 1)
+            .ToDictionary(group => group.Key, group => group.First().Turn);
+        foreach (var group in layoutTurns.GroupBy(layout => layout.Page).Where(group => group.Select(layout => layout.Turn).Distinct().Count() == 1))
+            pageTurns.TryAdd(group.Key, group.First().Turn);
+        return new(status, pages, pairs, diagnostic) { SourceHash = sourceHash, PageAlignments = pageAlignments, PageTurns = pageTurns };
     }
 
     private int? ReadSheetNumber(string path, Candidate candidate, IReadOnlyList<LocatedTitle> layouts,

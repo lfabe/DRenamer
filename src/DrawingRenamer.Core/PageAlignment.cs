@@ -4,6 +4,7 @@ public readonly record struct PageAlignment(double Angle, double Scale)
 {
     public static PageAlignment Original => new(0, 1);
     public PageCrop? Crop { get; init; }
+    public bool IsEstimated { get; init; }
 
     internal static PageAlignment ForScan(Raster raster, double angle, CancellationToken token)
     {
