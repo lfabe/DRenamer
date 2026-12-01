@@ -128,6 +128,10 @@ public sealed class RenameTests : IDisposable
         Assert.Equal("АБВГ.123456.001 СБ - A_ЧЕРТЁЖ 2.1 - B.pdf",
             RenameService.FileName("АБВГ.123456.001 СБ ‒ A", "ЧЕРТЁЖ 2.1 ‒ B"));
 
+    [Fact]
+    public void EmDashBecomesHyphenWithoutLosingSurroundingSpaces() =>
+        Assert.Equal("А-01_Корпус  -  сборка.pdf", RenameService.FileName("А—01", "Корпус  —  сборка"));
+
     [Theory]
     [InlineData("AB/01")]
     [InlineData("AB–01")]
@@ -195,6 +199,13 @@ public sealed class RenameTests : IDisposable
         Assert.Null(RenameService.FileName("CON", ""));
     }
 
+    [Fact]
+    public void RequiredTitleKeepsTheVersion111SettingAndRecoveryHint()
+    {
+        Assert.Null(RenameService.FileName("A", "  ", "_", out var error, requireName: true));
+        Assert.Contains("снимите флажок «Требовать наименование»", error);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]
@@ -239,10 +250,10 @@ public sealed class RenameTests : IDisposable
     [InlineData("‘", "U+2018")]
     public void ReportsTheActualForbiddenSymbolsInBothFields(string quote, string code)
     {
-        var name = RenameService.FileName("ФПО.Т0-14.00.000 С1", $"Схема {quote}оборудования", out var error);
+        var name = RenameService.FileName("ФПО.Т0/14.00.000 С1", $"Схема {quote}оборудования", out var error);
 
         Assert.Null(name);
-        Assert.DoesNotContain("«Обозначение»", error);
+        Assert.Contains("«Обозначение» — «/» (U+002F)", error);
         Assert.Contains($"«Наименование» — «{quote}» ({code})", error);
         Assert.DoesNotContain("строчные буквы", error);
     }

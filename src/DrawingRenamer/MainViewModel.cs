@@ -22,6 +22,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] public partial bool ScannerWatchEnabled { get; set; }
     [ObservableProperty] public partial bool SplitScanBatches { get; set; }
     [ObservableProperty] public partial bool AutoPrepareScans { get; set; }
+    [ObservableProperty] public partial bool RequireName { get; set; }
     [ObservableProperty] public partial DateTimeOffset? ScannerCreatedAfter { get; set; }
     public DateTimeOffset ScannerStartDate
     {
@@ -51,7 +52,7 @@ public sealed partial class MainViewModel : ObservableObject
         return WorkAsync(async () =>
         {
             var settings = new AppSettings(ThemeIndex, SeparatorInput, OcrEnabled, Languages, TemplatePath,
-                scannerInbox?.Folder, ScannerWatchEnabled, ScannerCreatedAfter, SplitScanBatches, AutoPrepareScans);
+                scannerInbox?.Folder, ScannerWatchEnabled, ScannerCreatedAfter, SplitScanBatches, AutoPrepareScans, RequireName);
             if (await SaveSettingsFileAsync(settings)) ReportSettings("Настройки сохранены.");
         });
     }
@@ -102,6 +103,7 @@ public sealed partial class MainViewModel : ObservableObject
             ScannerCreatedAfter = settings.ScannerCreatedAfter;
         SplitScanBatches = settings.SplitScanBatches;
         AutoPrepareScans = settings.AutoPrepareScans;
+        RequireName = settings.RequireName;
     }
 
     private async Task<bool> SaveSettingsFileAsync(AppSettings settings)
@@ -125,6 +127,12 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnOcrEnabledChanged(bool value) => SettingsMessage = "";
     partial void OnLanguagesChanged(string value) => SettingsMessage = "";
     partial void OnAutoPrepareScansChanged(bool value) => SettingsMessage = "";
+    partial void OnRequireNameChanged(bool value)
+    {
+        SettingsMessage = "";
+        foreach (var row in Rows) row.RequireName = value;
+        RefreshMergeProposals();
+    }
     partial void OnSplitScanBatchesChanged(bool value) => SettingsMessage = "";
     partial void OnScannerWatchEnabledChanged(bool value)
     {
@@ -360,7 +368,7 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var path in paths)
         {
             if (!existing.Add(path)) continue;
-            var page = new DocumentRow(path) { Separator = separator, Included = row.Included };
+            var page = new DocumentRow(path) { RequireName = RequireName, Separator = separator, Included = row.Included };
             Rows.Insert(index++, page);
             first ??= page;
         }
@@ -376,7 +384,7 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var path in paths)
             if (existing.Add(path))
             {
-                Rows.Add(new(path) { Separator = separator });
+                Rows.Add(new(path) { RequireName = RequireName, Separator = separator });
                 count++;
             }
         Selected ??= Rows.FirstOrDefault();
@@ -644,6 +652,8 @@ public sealed partial class MainViewModel : ObservableObject
         individualFiles.Add(output);
         var merged = new DocumentRow(output)
         {
+            RequireName = RequireName,
+            Separator = separator,
             Designation = current.Designation,
             DocumentName = current.NamedSheet!.DocumentName,
             Included = false,
@@ -869,10 +879,11 @@ public sealed partial class MainViewModel : ObservableObject
         });
     }
 
-    private static async Task<bool> ConfirmRowAsync(DocumentRow row)
+    private async Task<bool> ConfirmRowAsync(DocumentRow row)
     {
         var hash = await Task.Run(() => ReadVersion(row.Source));
-        return hash is null ? row.ObserveVersion(null) : row.Confirm(hash);
+        var namedSheet = MergeProposals.FirstOrDefault(group => group.Pages.Contains(row))?.NamedSheet;
+        return hash is null ? row.ObserveVersion(null) : row.Confirm(hash, namedSheet);
     }
 
     public async Task MoveAsync(IReadOnlyList<RenameRequest>? requests, IReadOnlyList<MoveResult>? skipped = null,

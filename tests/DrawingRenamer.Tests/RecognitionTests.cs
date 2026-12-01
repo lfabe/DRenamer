@@ -1413,9 +1413,11 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ConfirmingContinuationInAGroupAppliesItsCropBeforeMerge(bool batch)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ConfirmingContinuationInAGroupAppliesItsCropBeforeMerge(bool batch, bool requireName)
     {
         const string frame = "\n0.7 w 56 14 525 814 re S";
         var firstPage = NumberedSheet("ABCD.123456.001", 1);
@@ -1424,8 +1426,8 @@ public sealed class RecognitionTests : IDisposable
         var next = Pdf(nextPage with { Content = nextPage.Content.Replace("Group A", "ABCD.123456.001") + frame });
         var model = new MainViewModel(Path.Combine(folder, "settings.json"))
             { AutoPrepareScans = true, OcrEnabled = false, SplitScanBatches = true };
-        model.Rows.Add(new(first));
-        model.Rows.Add(new(next));
+        model.Rows.Add(new(first) { RequireName = requireName });
+        model.Rows.Add(new(next) { RequireName = requireName });
         await model.AnalyzeCommand.ExecuteAsync(null);
         var group = Assert.Single(model.MergeProposals);
         Assert.True(group.CanMerge);
@@ -2037,6 +2039,8 @@ public sealed class RecognitionTests : IDisposable
     [InlineData("AB-OP1.O1", true, "AB-OP1.01")]
     [InlineData("AB-ОП1.О1", true, "AB-ОП1.01")]
     [InlineData("AB-o71o.1o0.O01", true, "AB-0710.100.001")]
+    [InlineData("АБ — 01", true, "АБ-01")]
+    [InlineData("АБ—01", false, "АБ-01")]
     public void DesignationNormalizationKeepsSourceCharactersUnlessOcr(string source, bool ocr, string expected) =>
         Assert.Equal(expected, DrawingAnalyzer.NormalizeDesignation(source, ocr));
 

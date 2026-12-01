@@ -11,8 +11,16 @@ public sealed partial class DocumentRow : ObservableObject
     public partial string Source { get; set; }
 
     [ObservableProperty] public partial bool Included { get; set; } = true;
-    [ObservableProperty] public partial string Designation { get; set; } = "";
-    [ObservableProperty] public partial string DocumentName { get; set; } = "";
+    public string Designation
+    {
+        get;
+        set { if (SetProperty(ref field, DrawingAnalyzer.NormalizeDashes(value))) Edited(); }
+    } = "";
+    public string DocumentName
+    {
+        get;
+        set { if (SetProperty(ref field, DrawingAnalyzer.NormalizeDashes(value))) Edited(); }
+    } = "";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(QueueStatus))]
     public partial string Status { get; set; } = "В очереди";
@@ -22,6 +30,7 @@ public sealed partial class DocumentRow : ObservableObject
     [ObservableProperty] public partial string Diagnostic { get; set; } = "";
     [ObservableProperty] public partial bool Confirmed { get; set; }
     [ObservableProperty] public partial string Separator { get; set; } = "_";
+    [ObservableProperty] public partial bool RequireName { get; set; }
     [ObservableProperty] public partial string SheetNumberText { get; set; } = "";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(QueueNewName), nameof(QueueStatus), nameof(ShowBranchContinuation))]
@@ -94,6 +103,7 @@ public sealed partial class DocumentRow : ObservableObject
     public RenameRequest Request => new(Source, Designation, NameForRename)
     {
         Separator = Separator,
+        RequireName = RequireName,
         ExpectedHash = SourceHash ?? throw new InvalidOperationException("Сначала подтвердите версию PDF."),
         PageRotations = PageRotations.Any(edit => edit.Value != 0)
             ? PageRotations.Where(edit => edit.Value != 0).ToDictionary() : null,
@@ -104,7 +114,7 @@ public sealed partial class DocumentRow : ObservableObject
     {
         get
         {
-            RenameService.FileName(Designation, NameForRename, Separator, out var error);
+            RenameService.FileName(Designation, NameForRename, Separator, out var error, RequireName);
             return error;
         }
     }
@@ -222,10 +232,12 @@ public sealed partial class DocumentRow : ObservableObject
     public void InvalidateVersion(string? hash = null) =>
         Apply(new(RecognitionStatus.Review, 0, [], "PDF изменился. Проверьте графы заново.") { SourceHash = hash });
 
-    public bool Confirm(string hash)
+    public bool Confirm(string hash, DocumentRow? namedSheet = null)
     {
         if (!ObserveVersion(hash)) return false;
-        var error = NameError;
+        var name = InMergeProposal && !HasDocumentName && SelectedCandidate?.Regions.Name.IsValid == false
+            ? namedSheet?.NameForRename ?? NameForRename : NameForRename;
+        RenameService.FileName(Designation, name, Separator, out var error, RequireName);
         Confirmed = error is null;
         Status = Confirmed ? "Подтверждено" : "Проверить";
         Diagnostic = error ?? "Значения проверены.";
@@ -239,12 +251,22 @@ public sealed partial class DocumentRow : ObservableObject
         return Confirmed;
     }
 
-    partial void OnDesignationChanged(string value) => Edited();
-    partial void OnDocumentNameChanged(string value) => Edited();
-
-    partial void OnSeparatorChanged(string value)
+    partial void OnRequireNameChanged(bool value)
     {
-        NewName = RenameService.FileName(Designation, NameForRename, value, out var error) ?? "";
+        if (!HasDocumentName && (Status == "Проверить" || Confirmed || !string.IsNullOrWhiteSpace(Designation)))
+            RefreshName();
+    }
+
+    partial void OnInMergeProposalChanged(bool value)
+    {
+        if (!value && Confirmed && NameError is not null) Edited();
+    }
+
+    partial void OnSeparatorChanged(string value) => RefreshName();
+
+    private void RefreshName()
+    {
+        NewName = RenameService.FileName(Designation, NameForRename, Separator, out var error, RequireName) ?? "";
         if (Confirmed && error is not null)
         {
             Confirmed = false;
@@ -256,7 +278,7 @@ public sealed partial class DocumentRow : ObservableObject
     private void Edited()
     {
         Confirmed = false;
-        var name = RenameService.FileName(Designation, NameForRename, Separator, out var error);
+        var name = RenameService.FileName(Designation, NameForRename, Separator, out var error, RequireName);
         NewName = name ?? "";
         Status = "Проверить";
         Diagnostic = error ?? "Подтвердите введённые значения.";
