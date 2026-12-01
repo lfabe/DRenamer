@@ -32,6 +32,7 @@ public sealed class PdfUndoTests : IDisposable
             Assert.Equal(originalImage.WidthInSamples, savedImage.WidthInSamples);
             Assert.Equal(originalImage.HeightInSamples, savedImage.HeightInSamples);
             Assert.Equal(originalImage.BitsPerComponent, savedImage.BitsPerComponent);
+            Assert.True(savedImage.Interpolate);
         }
 
         Assert.Equal(MoveStatus.Undone, Assert.Single(service.Undo()).Status);
@@ -202,6 +203,39 @@ public sealed class PdfUndoTests : IDisposable
         Assert.False(service.HasUndoableOperations());
         Assert.Equal(!completed && !sourceIntact, File.Exists(backup));
         Close(service);
+    }
+
+    [Fact]
+    public void MergingAlignedScansEnablesInterpolationWithoutRecompressingTheImages()
+    {
+        var source = Path.Combine(AppContext.BaseDirectory, "scan-form1.pdf");
+        var target = Path.Combine(folder, "merged.pdf");
+        var hash = RenameService.Hash(source);
+        PdfRenderer.MergePages(target, [(source, hash, 0, new(1, 1)), (source, hash, 0, null)]);
+        using var original = UglyToad.PdfPig.PdfDocument.Open(source);
+        using var saved = UglyToad.PdfPig.PdfDocument.Open(target);
+        var image = Assert.Single(original.GetPage(1).GetImages());
+        Assert.Equal(2, saved.NumberOfPages);
+        foreach (var page in saved.GetPages())
+        {
+            var result = Assert.Single(page.GetImages());
+            Assert.True(result.Interpolate);
+            Assert.Equal(image.RawMemory.ToArray(), result.RawMemory.ToArray());
+        }
+        Assert.Equal(hash, RenameService.Hash(source));
+    }
+
+    [Fact]
+    public void QuarterTurnsLeaveImageInterpolationUnchanged()
+    {
+        var source = Path.Combine(AppContext.BaseDirectory, "scan-form1.pdf");
+        using var input = File.OpenRead(source);
+        using var output = new MemoryStream();
+        PdfRenderer.SavePageEdits(input, output, new Dictionary<int, int> { [1] = 1 }, null);
+        using var before = UglyToad.PdfPig.PdfDocument.Open(source);
+        using var after = UglyToad.PdfPig.PdfDocument.Open(output.ToArray());
+        Assert.Equal(Assert.Single(before.GetPage(1).GetImages()).Interpolate,
+            Assert.Single(after.GetPage(1).GetImages()).Interpolate);
     }
 
     private RenameRequest Request(bool inPlace = false, bool crop = false)

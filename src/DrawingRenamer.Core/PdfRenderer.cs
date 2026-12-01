@@ -272,7 +272,8 @@ public sealed class PdfRenderer
 
             // Keep only the current revision; RenameService stores undo originals separately.
             const uint noIncremental = 2;
-            return Save(document, output, noIncremental);
+            return Save(document, output, noIncremental,
+                alignments?.Values.Any(alignment => alignment != PageAlignment.Original) == true);
         });
     }
 
@@ -346,7 +347,7 @@ public sealed class PdfRenderer
                             return true;
                         });
                     }
-                }), default);
+                }, pages.Any(page => page.Alignment is { } alignment && alignment != PageAlignment.Original)), default);
                 output.Flush(flushToDisk: true);
             }
             File.Move(temporary, path);
@@ -354,14 +355,14 @@ public sealed class PdfRenderer
         finally { File.Delete(temporary); }
     }
 
-    private static int CreatePdf(Stream output, Action<IntPtr> populate)
+    private static int CreatePdf(Stream output, Action<IntPtr> populate, bool interpolate = false)
     {
         var document = Native.FPDF_CreateNewDocument();
         if (document == IntPtr.Zero) throw new InvalidDataException("Не удалось создать PDF.");
         try
         {
             populate(document);
-            return Save(document, output, 0);
+            return Save(document, output, 0, interpolate);
         }
         finally { Native.FPDF_CloseDocument(document); }
     }
@@ -382,12 +383,15 @@ public sealed class PdfRenderer
         finally { Native.FPDF_ClosePage(page); }
     }
 
-    private static int Save(IntPtr document, Stream output, uint flags)
+    private static int Save(IntPtr document, Stream output, uint flags, bool interpolate = false)
     {
+        using var staged = interpolate ? new FileStream(Path.Combine(Path.GetTempPath(), $"drawing-renamer-{Guid.NewGuid():N}.pdf"),
+            FileMode.CreateNew, System.IO.FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.DeleteOnClose) : null;
+        var destination = staged ?? output;
         Exception? writeError = null;
         Native.WriteBlock write = (_, data, size) =>
         {
-            try { return WriteBlock(output, data, size); }
+            try { return WriteBlock(destination, data, size); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 writeError = ex;
@@ -399,6 +403,7 @@ public sealed class PdfRenderer
         GC.KeepAlive(write);
         if (writeError is not null) throw new IOException("Не удалось записать PDF.", writeError);
         if (saved == 0) throw new InvalidDataException("PDFium не смог сохранить документ.");
+        if (staged is not null) PdfImageInterpolation.Write(staged, output);
         return saved;
     }
 
