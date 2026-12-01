@@ -1027,12 +1027,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateRegionGuidance()
     {
-        var needsFields = current is { Result: { } result } row &&
-            (result.Status == RecognitionStatus.Missing ||
-                result.Candidates is [{ } candidate] &&
-                (string.IsNullOrWhiteSpace(candidate.Designation) || string.IsNullOrWhiteSpace(candidate.Name))) &&
-            (string.IsNullOrWhiteSpace(row.Designation) || (!row.HasDocumentName &&
-                row.SelectedCandidate?.Regions.Name.IsValid != false));
+        var needsFields = current is { Result: not null } row && string.IsNullOrWhiteSpace(row.Designation);
         ManualRegionsNotice.IsOpen = RegionControls.Visibility == Visibility.Visible &&
             RegionActions.Visibility == Visibility.Collapsed && needsFields;
         ToggleRegionsButton.Visibility = ManualRegionsNotice.IsOpen ? Visibility.Collapsed : Visibility.Visible;

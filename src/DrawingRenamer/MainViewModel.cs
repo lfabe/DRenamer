@@ -125,16 +125,7 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnOcrEnabledChanged(bool value) => SettingsMessage = "";
     partial void OnLanguagesChanged(string value) => SettingsMessage = "";
     partial void OnAutoPrepareScansChanged(bool value) => SettingsMessage = "";
-    partial void OnSplitScanBatchesChanged(bool value)
-    {
-        SettingsMessage = "";
-        if (!value)
-        {
-            manualMergeAssignments.Clear();
-            foreach (var row in Rows) row.MergeEligible = false;
-            RefreshMergeProposals();
-        }
-    }
+    partial void OnSplitScanBatchesChanged(bool value) => SettingsMessage = "";
     partial void OnScannerWatchEnabledChanged(bool value)
     {
         if (value) ScannerCreatedAfter = DateTimeOffset.Now;
@@ -298,7 +289,7 @@ public sealed partial class MainViewModel : ObservableObject
                 });
                 if (autoPrepare)
                     await AnalyzeRowsAsync(Rows.Where(row => prepared.Contains(row.Source, StringComparer.OrdinalIgnoreCase) &&
-                        IsPending(row)).ToArray(), force: false, requireReview: true, proposeMerges: true, prepareScans: true);
+                        IsPending(row)).ToArray(), force: false, requireReview: true, prepareScans: true);
                 return;
             }
             AddRows(ready);
@@ -670,14 +661,14 @@ public sealed partial class MainViewModel : ObservableObject
 
     [RelayCommand]
     private Task AnalyzeAsync() => AnalyzeRowsAsync(Rows.Where(r => r.Included).ToArray(), false,
-        proposeMerges: SplitScanBatches, prepareScans: AutoPrepareScans);
+        prepareScans: AutoPrepareScans);
 
     public Task AnalyzeDocumentAsync(DocumentRow row) => Rows.Contains(row)
-        ? AnalyzeRowsAsync([row], true, proposeMerges: SplitScanBatches && row.InMergeProposal,
+        ? AnalyzeRowsAsync([row], true,
             prepareScans: AutoPrepareScans) : Task.CompletedTask;
 
     private async Task AnalyzeRowsAsync(DocumentRow[] batch, bool force, bool requireReview = false,
-        bool proposeMerges = false, bool prepareScans = false)
+        bool prepareScans = false)
     {
         if (Busy || batch.Length == 0) return;
         log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}");
@@ -713,7 +704,7 @@ public sealed partial class MainViewModel : ObservableObject
                     }
                     Message = $"Анализ {index + 1} из {batch.Length} · {row.OriginalName}";
                     var result = await Task.Run(() => analyzer.Analyze(row.Source,
-                        options with { ReadSheetNumber = proposeMerges, DetectPageAlignment = true,
+                        options with { ReadSheetNumber = true, DetectPageAlignment = true,
                             SavedPageAlignments = savedPageAlignments }, operation.Token));
                     (Dictionary<int, PageAlignment> Edits, string Message)? prepared =
                         prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null ? await Task.Run(() =>
@@ -747,8 +738,7 @@ public sealed partial class MainViewModel : ObservableObject
                     processed++;
                     Progress = 100d * (index + 1) / batch.Length;
                 }
-                if (proposeMerges)
-                    foreach (var row in batch) row.MergeEligible = row.Result?.PageCount == 1;
+                foreach (var row in batch) row.MergeEligible = row.Result?.PageCount == 1;
                 RefreshMergeProposals();
                 analysisClock.Stop();
                 var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
@@ -870,11 +860,10 @@ public sealed partial class MainViewModel : ObservableObject
         });
     }
 
-    private async Task<bool> ConfirmRowAsync(DocumentRow row)
+    private static async Task<bool> ConfirmRowAsync(DocumentRow row)
     {
         var hash = await Task.Run(() => ReadVersion(row.Source));
-        var namedSheet = MergeProposals.FirstOrDefault(group => group.Pages.Contains(row))?.NamedSheet;
-        return hash is null ? row.ObserveVersion(null) : row.Confirm(hash, namedSheet);
+        return hash is null ? row.ObserveVersion(null) : row.Confirm(hash);
     }
 
     public async Task MoveAsync(IReadOnlyList<RenameRequest>? requests, IReadOnlyList<MoveResult>? skipped = null,
@@ -939,7 +928,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (result.Status is MoveStatus.Moved or MoveStatus.Undone or MoveStatus.Copied or MoveStatus.CopyRemoved)
                 {
                     row.Included = false;
-                    row.MergeEligible = false;
+                    row.MergeEligible = row.Result?.PageCount == 1 && row.SourceHash is not null;
                 }
             }
             RefreshMergeProposals();

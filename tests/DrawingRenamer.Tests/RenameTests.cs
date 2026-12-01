@@ -130,7 +130,6 @@ public sealed class RenameTests : IDisposable
 
     [Theory]
     [InlineData("AB/01")]
-    [InlineData("AB-01")]
     [InlineData("AB–01")]
     [InlineData("AB\u00A001")]
     [InlineData("AB\u0080")]
@@ -187,12 +186,37 @@ public sealed class RenameTests : IDisposable
         Assert.Equal(expected, RenameService.FileName("АБВГ.001 СБ", title));
 
     [Fact]
-    public void TypeOnlyTitleStillChecksReservedNamesAndEmptyTitlesAreRejected()
+    public void EmptyAndTypeOnlyTitlesStillCheckReservedNames()
     {
         Assert.Null(RenameService.FileName("CON", "Спецификация", out var reserved));
         Assert.Contains("зарезервированного", reserved);
-        Assert.Null(RenameService.FileName("A", "", out var missing));
-        Assert.Contains("«Наименование»", missing);
+        Assert.Equal("A.pdf", RenameService.FileName("A", "", out var missing));
+        Assert.Null(missing);
+        Assert.Null(RenameService.FileName("CON", ""));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void OrdinaryHyphenAndMissingTitleProduceADesignationOnlyName(string title)
+    {
+        Assert.Equal("ПЭ.ВР-0711.200.00.000 СБ.pdf",
+            RenameService.FileName("ПЭ.ВР-0711.200.00.000 СБ", title, out var error));
+        Assert.Null(error);
+    }
+
+    [Fact]
+    public void RenamingWithoutATitlePreservesBytesAndCanBeUndone()
+    {
+        var source = Source("scan.pdf");
+        var hash = RenameService.Hash(source);
+        using var service = new RenameService(Path.Combine(root, "optional-title-history.json"));
+        var moved = Assert.Single(service.Execute([new(source, "ПЭ.ВР-0711.200.00.000 СБ", "") { ExpectedHash = hash }]));
+        Assert.Equal(MoveStatus.Moved, moved.Status);
+        Assert.Equal("ПЭ.ВР-0711.200.00.000 СБ.pdf", Path.GetFileName(moved.Target));
+        Assert.Equal(hash, RenameService.Hash(moved.Target!));
+        Assert.Equal(MoveStatus.Undone, Assert.Single(service.Undo()).Status);
+        Assert.Equal(hash, RenameService.Hash(source));
     }
 
     [Fact]
@@ -218,7 +242,7 @@ public sealed class RenameTests : IDisposable
         var name = RenameService.FileName("ФПО.Т0-14.00.000 С1", $"Схема {quote}оборудования", out var error);
 
         Assert.Null(name);
-        Assert.Contains("«Обозначение» — «-» (U+002D)", error);
+        Assert.DoesNotContain("«Обозначение»", error);
         Assert.Contains($"«Наименование» — «{quote}» ({code})", error);
         Assert.DoesNotContain("строчные буквы", error);
     }

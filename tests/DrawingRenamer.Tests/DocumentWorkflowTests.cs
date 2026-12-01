@@ -46,28 +46,47 @@ public sealed class DocumentWorkflowTests : IDisposable
     }
 
     [Fact]
-    public void ContinuationConfirmationStillValidatesNamesAndIsRevokedOutsideTheGroup()
+    public void ContinuationConfirmationAllowsNoNameAndStillValidatesEnteredFields()
     {
-        var first = ConfirmedRow("first.pdf");
         var next = ConfirmedRow("next.pdf");
         next.Use(new("A", "", 1, 0, new(Area.Full, default), "PDF"));
         next.InMergeProposal = true;
         next.PendingPageCrops[1] = new("А4", 210, 297, new(.05, .05, .9, .9), 0, false);
-        Assert.False(next.Confirm(next.SourceHash!));
         next.Designation = "A/";
-        Assert.False(next.Confirm(next.SourceHash!, first));
+        Assert.False(next.Confirm(next.SourceHash!));
         next.Designation = "A";
-        first.DocumentName = "";
-        Assert.False(next.Confirm(next.SourceHash!, first));
+        next.DocumentName = "PART/";
+        Assert.False(next.Confirm(next.SourceHash!));
         Assert.Single(next.PendingPageCrops);
-        first.DocumentName = "PART";
-        Assert.True(next.Confirm(next.SourceHash!, first));
+        next.DocumentName = "";
+        Assert.True(next.Confirm(next.SourceHash!));
         Assert.Empty(next.DocumentName);
         Assert.Empty(next.PendingPageCrops);
         Assert.NotNull(next.PageAlignments[1].Crop);
         next.InMergeProposal = false;
-        Assert.False(next.Confirmed);
-        Assert.NotNull(next.NameError);
+        Assert.True(next.Confirmed);
+        Assert.Null(next.NameError);
+        Assert.Equal("A.pdf", next.NewName);
+    }
+
+    [Fact]
+    public void MergeNamePrefersAPageWithATitleAndAcceptsACompletelyUntitledGroup()
+    {
+        var first = ConfirmedRow("first.pdf");
+        first.Designation = "AB-01";
+        first.DocumentName = "";
+        first.SheetNumberText = "1";
+        var second = ConfirmedRow("second.pdf");
+        second.Designation = "AB‒01";
+        second.SheetNumberText = "2";
+        var group = new MergeProposal(folder, first.Designation, [first, second]);
+        Assert.Same(second, group.NamedSheet);
+        Assert.Equal("AB‒01_PART.pdf", group.FileName);
+        Assert.True(group.CanMerge);
+        second.DocumentName = "";
+        Assert.Same(first, group.NamedSheet);
+        Assert.Equal("AB-01.pdf", group.FileName);
+        Assert.True(group.CanMerge);
     }
 
     [Fact]
@@ -277,8 +296,8 @@ public sealed class DocumentWorkflowTests : IDisposable
         row.Use(missing);
         Assert.Empty(row.DocumentName);
         Assert.False(row.HasDocumentName);
-        Assert.Empty(row.NewName);
-        Assert.False(row.Confirm(row.SourceHash!));
+        Assert.Equal("A.pdf", row.NewName);
+        Assert.True(row.Confirm(row.SourceHash!));
     }
 
     [Fact]

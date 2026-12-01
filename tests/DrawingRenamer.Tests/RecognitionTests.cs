@@ -511,6 +511,55 @@ public sealed class RecognitionTests : IDisposable
         return sheet with { Content = sheet.Content + $"\nBT /F1 8 Tf 455 62 Td ({number}) Tj ET\n" };
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SeparatePagesMergeWithoutBatchSplittingAndKeepAnAlreadyRenamedFirstPage(bool figureDash)
+    {
+        const string designation = "ABCD-123456.001";
+        using var renamer = new RenameService(Path.Combine(folder, "merge-history.json"));
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { OcrEnabled = false, Renamer = renamer };
+        var first = Pdf(NumberedSheet(designation, 1));
+        await model.AddDocumentsAsync([first]);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        var firstRow = Assert.Single(model.Rows);
+        await model.MoveAsync([firstRow.Request]);
+        var firstHash = RenameService.Hash(firstRow.Source);
+        var firstPath = firstRow.Source;
+        Assert.False(firstRow.Included);
+
+        var continuation = ContinuationSheet(595, 842, 0, left: false);
+        continuation = continuation with { Content = continuation.Content.Replace("Group A", designation) };
+        var second = Pdf(continuation);
+        var third = Pdf(continuation with { Content = continuation.Content.Replace("(2) Tj", "(3) Tj") });
+        await model.AddDocumentsAsync([second, third]);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        if (figureDash)
+        {
+            foreach (var row in model.Rows.Where(row => row != firstRow)) row.Designation = row.Designation.Replace('-', '‒');
+            model.RefreshMergeProposals();
+        }
+        Assert.False(model.SplitScanBatches);
+        var group = Assert.Single(model.MergeProposals);
+        Assert.Equal(new int?[] { 1, 2, 3 }, group.Ordered.Select(row => row.SheetNumber));
+        Assert.True(group.CanMerge);
+        Assert.Same(firstRow, group.NamedSheet);
+        Assert.EndsWith("_объединено.pdf", group.FileName);
+        model.SplitScanBatches = true;
+        model.SplitScanBatches = false;
+        Assert.Single(model.MergeProposals);
+        await model.ConfirmIncludedAsync();
+        Assert.All(group.Pages, row => Assert.True(row.Confirmed));
+        Assert.All(group.Ordered.Skip(1), row => Assert.Empty(row.DocumentName));
+        var target = Path.Combine(folder, group.FileName!);
+        await model.MergeAsync(group);
+        using var merged = UglyToad.PdfPig.PdfDocument.Open(target);
+        Assert.Equal(3, merged.NumberOfPages);
+        Assert.Equal(firstHash, RenameService.Hash(firstPath));
+        Assert.True(File.Exists(second));
+        Assert.True(File.Exists(third));
+    }
+
     [Fact]
     public void LaterTitleSheetsAreFoundAndDifferentPairsRequireReview()
     {

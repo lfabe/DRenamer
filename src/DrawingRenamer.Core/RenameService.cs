@@ -50,7 +50,7 @@ public sealed class RenameService(string journalPath, DiagnosticLog? log = null)
     {
         error = SeparatorError(separator);
         if (error is not null) return null;
-        var title = DocumentTypeName.ForFileName(name);
+        var title = string.IsNullOrWhiteSpace(name) ? null : DocumentTypeName.ForFileName(name);
         var fieldErrors = new[] { FieldError(designation, "Обозначение"),
             title is null ? null : FieldError(title, "Наименование", allowLowercase: true) };
         if (fieldErrors.Any(message => message is not null))
@@ -96,7 +96,7 @@ public sealed class RenameService(string journalPath, DiagnosticLog? log = null)
         var forbidden = value.EnumerateRunes()
             .Select(symbol => symbol.Value switch
             {
-                >= 'A' and <= 'Z' or >= 'А' and <= 'Я' or 'Ё' or >= '0' and <= '9' or '.' or ' ' or '‒' => null,
+                >= 'A' and <= 'Z' or >= 'А' and <= 'Я' or 'Ё' or >= '0' and <= '9' or '.' or ' ' or '-' or '‒' => null,
                 >= 'a' and <= 'z' or >= 'а' and <= 'я' or 'ё' => allowLowercase ? null : "строчные буквы",
                 '_' or '№' when allowLowercase => null,
                 _ when Rune.IsWhiteSpace(symbol) || Rune.GetUnicodeCategory(symbol) is UnicodeCategory.Control or UnicodeCategory.Format

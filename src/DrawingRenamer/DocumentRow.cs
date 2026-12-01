@@ -138,7 +138,7 @@ public sealed partial class DocumentRow : ObservableObject
         DocumentName = candidate.NameWithoutDocumentType ?? "";
         Edited();
         var source = candidate.OcrConfidence is { } confidence ? $"Лист {candidate.Page} · OCR {confidence:P0}." : $"Лист {candidate.Page} ·";
-        var guidance = DocumentName.Length == 0 && HasDocumentName
+        var guidance = string.IsNullOrWhiteSpace(DocumentName)
             ? "Для имени файла используется обозначение."
             : "Проверьте обе графы.";
         Diagnostic = NameError ?? $"{source} {guidance}";
@@ -199,14 +199,10 @@ public sealed partial class DocumentRow : ObservableObject
     public void InvalidateVersion(string? hash = null) =>
         Apply(new(RecognitionStatus.Review, 0, [], "PDF изменился. Проверьте графы заново.") { SourceHash = hash });
 
-    public bool Confirm(string hash) => Confirm(hash, null);
-
-    internal bool Confirm(string hash, DocumentRow? namedSheet)
+    public bool Confirm(string hash)
     {
         if (!ObserveVersion(hash)) return false;
-        var name = InMergeProposal && !HasDocumentName && SelectedCandidate?.Regions.Name.IsValid == false
-            ? namedSheet?.NameForRename ?? NameForRename : NameForRename;
-        RenameService.FileName(Designation, name, Separator, out var error);
+        var error = NameError;
         Confirmed = error is null;
         Status = Confirmed ? "Подтверждено" : "Проверить";
         Diagnostic = error ?? "Значения проверены.";
@@ -222,11 +218,6 @@ public sealed partial class DocumentRow : ObservableObject
 
     partial void OnDesignationChanged(string value) => Edited();
     partial void OnDocumentNameChanged(string value) => Edited();
-
-    partial void OnInMergeProposalChanged(bool value)
-    {
-        if (!value && Confirmed && NameError is not null) Edited();
-    }
 
     partial void OnSeparatorChanged(string value)
     {
@@ -256,12 +247,24 @@ internal sealed class MergeProposal(string folder, string designation, DocumentR
     public string Key => MakeKey(Folder, Designation);
     public DocumentRow[] Pages { get; } = pages;
     public DocumentRow[] Ordered => Pages.OrderBy(page => page.SheetNumber ?? int.MaxValue).ToArray();
-    public DocumentRow? NamedSheet => Ordered.FirstOrDefault(page => page.NewName.Length > 0 &&
-        string.Equals(page.Designation.Trim(), Designation, StringComparison.OrdinalIgnoreCase));
-    public string? FileName => NamedSheet?.NewName;
+    public DocumentRow? NamedSheet => Ordered.Where(page => page.NewName.Length > 0 &&
+        string.Equals(MakeKey(Folder, page.Designation), Key, StringComparison.OrdinalIgnoreCase))
+        .OrderByDescending(page => !string.IsNullOrWhiteSpace(page.DocumentName)).FirstOrDefault();
+    public string? FileName
+    {
+        get
+        {
+            if (NamedSheet?.NewName is not { } name) return null;
+            var target = Path.Combine(Folder, name);
+            if (!Pages.Any(page => string.Equals(page.Source, target, StringComparison.OrdinalIgnoreCase))) return name;
+            var merged = Path.GetFileNameWithoutExtension(name) + "_объединено.pdf";
+            return merged.Length <= 255 ? merged : null;
+        }
+    }
     public string Label => FileName ?? $"{Designation}.pdf";
     public bool CanMerge => FileName is not null && Ordered.Select(page => page.SheetNumber)
         .SequenceEqual(Enumerable.Range(1, Pages.Length).Select(number => (int?)number));
 
-    internal static string MakeKey(string folder, string designation) => $"{folder}\0{designation.Trim()}";
+    internal static string MakeKey(string folder, string designation) =>
+        $"{folder}\0{DrawingAnalyzer.NormalizeDesignation(designation).Replace('‒', '-')}";
 }
