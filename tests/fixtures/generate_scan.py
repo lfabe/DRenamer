@@ -34,6 +34,15 @@ def scan(output):
     ImageDraw.Draw(framed).rectangle((left, 40, right, bottom), outline="black", width=4)
     framed.rotate(2.5, Image.Resampling.BICUBIC, expand=True, fillcolor="white").save(
         output / "scan-framed-skewed.pdf", resolution=200)
+    recovered = Image.new("RGB", (1850, 2540), "white")
+    recovered.paste(image, (100, 100))
+    border = ImageDraw.Draw(recovered)
+    border.rectangle((101, 271, 1750, 2439), outline="black", width=4)
+    border.rectangle((258, 310, 1711, 2400), outline="black", width=4)
+    for y in (310, 2400):
+        border.rectangle((245, y - 16, 280, y + 16), fill="white")
+    recovered.rotate(1.2, Image.Resampling.BICUBIC, expand=False, fillcolor="white").save(
+        output / "scan-recovered-frame.pdf", resolution=200)
     title = ImageDraw.Draw(numbered)
     title.line((1218, 2182, 1611, 2182), fill="black", width=4)
     title.line((1375, 2143, 1375, 2182), fill="black", width=4)

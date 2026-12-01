@@ -50,6 +50,8 @@ public sealed partial class MainWindow : Window
     private readonly HashSet<DocumentRow> pendingGroupToggles = [];
     private readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
     private bool updatingAllChecks;
+    private bool syncingCropOrientation;
+    private (ButtonBase Button, object? Focus)? documentNavigationReturn;
     private Border? movingHeader;
     private DocumentRow? queueDragSource;
     private DocumentRow? queueDropTarget;
@@ -66,6 +68,14 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        foreach (var button in new ButtonBase[]
+        {
+            AddFilesButton, AddFolderButton, RecursiveCheckBox, RefreshButton, AnalyzeButton, ConfirmButton,
+            CancelButton, UndoButton, RenameButton, AllFilesCheckBox, PreviousButton, NextButton,
+            ZoomOutButton, ZoomInButton, RotateLeftButton, RotateRightButton, FitPageButton, FitStampButton,
+            DeskewButton, CropButton, StartManualRegionsButton, ToggleRegionsButton, MarkDesignationButton,
+            MarkNameButton, MarkStampButton, ReadRegionsButton, SaveRegionsButton, ConfirmValuesButton
+        }) button.Click += DocumentActionClicked;
         Documents.ItemsSource = visibleRows;
         UpdateScannerCutoff();
         ApplyTheme();
@@ -194,6 +204,30 @@ public sealed partial class MainWindow : Window
         ReadRegionsButton.IsEnabled = available && designation.HasValue;
         SaveRegionsButton.IsEnabled = available && designation.HasValue && name.HasValue;
         EmptyQueue.Visibility = ViewModel.Rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        RestoreDocumentNavigation();
+    }
+
+    private void DocumentActionClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ButtonBase button) return;
+        // Commands may disable the list after Click; wait until their initial focus changes have finished.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (closing) return;
+            documentNavigationReturn = (button, FocusManager.GetFocusedElement(Root.XamlRoot));
+            RestoreDocumentNavigation();
+        });
+    }
+
+    private void RestoreDocumentNavigation()
+    {
+        if (!CanChangeDocuments || documentNavigationReturn is not { } pending) return;
+        documentNavigationReturn = null;
+        var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
+        if (!ReferenceEquals(focus, pending.Button) && !ReferenceEquals(focus, pending.Focus)) return;
+        if (Documents.SelectedItem is { } selected && Documents.ContainerFromItem(selected) is Control item)
+            item.Focus(FocusState.Programmatic);
+        else if (Documents.Items.Count > 0) Documents.Focus(FocusState.Programmatic);
     }
 
     private QueueColumns FileQueueColumns => (QueueColumns)Root.Resources["FileQueueColumns"];
@@ -628,8 +662,9 @@ public sealed partial class MainWindow : Window
     private async void MergeSelected(object sender, RoutedEventArgs e)
     {
         if (!CanChangeDocuments || sender is not Button { Tag: DocumentRow { MergeProposal: { } proposal } }) return;
-        if (proposal.Pages.Any(row => row.PageAlignments.GetValueOrDefault(1).Crop?.HasOutsideInk == true) &&
-            !await ConfirmDialog("Объединение с обрезкой", "На некоторых листах за границей обрезки замечены отметки. Объединить листы с выбранной обрезкой?", "Объединить"))
+        if (proposal.Pages.Any(row => row.PageAlignments.GetValueOrDefault(1).Crop is { } crop &&
+                (crop.HasOutsideInk || crop.RequiresReview)) &&
+            !await ConfirmDialog("Объединение с обрезкой", "На некоторых листах рамка восстановлена по сохранившимся сторонам или за границей обрезки замечены отметки. Проверьте контуры в предпросмотре. Объединить листы с выбранной обрезкой?", "Объединить"))
             return;
         await ViewModel.MergeAsync(proposal);
     }
@@ -658,14 +693,8 @@ public sealed partial class MainWindow : Window
     {
         UpdateCommands();
         var selected = Documents.SelectedItem as DocumentRow;
+        UpdateMergeDetails();
         var group = SelectedMergeGroup();
-        MergeDetails.Visibility = group is null ? Visibility.Collapsed : Visibility.Visible;
-        if (group is not null)
-        {
-            MergeOrder.Text = string.Join(Environment.NewLine, group.Ordered.Select(row =>
-                $"Лист {row.SheetNumber?.ToString() ?? "—"}   {row.OriginalName}"));
-            MergeDestination.Text = $"Итоговый файл: {group.Label}";
-        }
         SheetNumberInput.Visibility = selected is { IsFile: true, MergeEligible: true } ? Visibility.Visible : Visibility.Collapsed;
         Editor.Visibility = selected is { IsFile: true } ? Visibility.Visible : Visibility.Collapsed;
         RegionControls.Visibility = PageImage.Source is not null && Alignment.Crop is null ? Editor.Visibility : Visibility.Collapsed;
@@ -678,6 +707,19 @@ public sealed partial class MainWindow : Window
         Editor.DataContext = current;
         RefreshCandidates();
         await SelectPageAsync(current?.SelectedCandidate?.Page ?? 1);
+    }
+
+    private void UpdateMergeDetails()
+    {
+        var group = SelectedMergeGroup();
+        MergeDetails.Visibility = group is null ? Visibility.Collapsed : Visibility.Visible;
+        if (group is not null)
+        {
+            MergeOrder.Text = string.Join(Environment.NewLine, group.Ordered.Select(row =>
+                $"Лист {row.SheetNumber?.ToString() ?? "—"}   {row.OriginalName}")) +
+                (group.OrderDiagnostic.Length > 0 ? $"\n{group.OrderDiagnostic}" : "");
+            MergeDestination.Text = $"Итоговый файл: {group.Label}";
+        }
     }
 
     private async void RowChanged(object? sender, PropertyChangedEventArgs e)
@@ -693,7 +735,11 @@ public sealed partial class MainWindow : Window
             await SelectPageAsync(page);
         }
         if (e.PropertyName == nameof(DocumentRow.AvailableAlignments)) UpdateDeskewButton();
-        if (e.PropertyName == nameof(DocumentRow.SheetNumberText)) UpdateCommands();
+        if (e.PropertyName == nameof(DocumentRow.SheetNumberText))
+        {
+            UpdateCommands();
+            UpdateMergeDetails();
+        }
         if (e.PropertyName is nameof(DocumentRow.Designation) or nameof(DocumentRow.DocumentName) or
             nameof(DocumentRow.HasDocumentName) or nameof(DocumentRow.RequireName))
             UpdateRegionGuidance();
@@ -752,13 +798,13 @@ public sealed partial class MainWindow : Window
         {
             if (row is null) return;
             var path = row.Source;
-            var knownCount = row.Result?.PageCount;
+            var knownCount = row.AnalyzedPageCount;
             var alignment = Alignment;
             var result = await Task.Run(() =>
             {
                 using var input = File.OpenRead(path);
                 var hash = RenameService.Hash(input);
-                var count = knownCount is > 0 ? knownCount.Value : renderer.CountPages(input, operation.Token);
+                var count = knownCount > 0 ? knownCount : renderer.CountPages(input, operation.Token);
                 var raw = renderer.Render(path, number, Area.Full, 1800, operation.Token);
                 var shown = alignment.Crop?.Preview(raw, alignment, operation.Token) ?? raw;
                 return (count, hash, raster: shown, originalSize: (raw.Width, raw.Height));
@@ -825,6 +871,10 @@ public sealed partial class MainWindow : Window
 
     private void UpdateDeskewButton()
     {
+        syncingCropOrientation = true;
+        CropOrientation.SelectedIndex = current?.HorizontalCropPages.Contains(page) == true ? 1 : 0;
+        syncingCropOrientation = false;
+        CropOrientation.IsEnabled = CanChangeDocuments && PageImage.Source is not null && cropSearch is null && !dragStart.HasValue;
         var alignment = Alignment;
         var cropped = alignment.Crop is not null;
         var pending = current?.PendingPageCrops.ContainsKey(page) == true;
@@ -842,7 +892,8 @@ public sealed partial class MainWindow : Window
         DeskewButton.IsChecked = applied;
         var label = applied ? "Отменить выравнивание листа" : "Выровнять лист";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DeskewButton, label);
-        ToolTipService.SetToolTip(DeskewButton, applied ? label : angle != 0 ? $"Выровнять лист ({Math.Abs(angle):0.00}°)"
+        var estimated = suggestions?.GetValueOrDefault(page).IsEstimated == true ? " · По сохранившимся сторонам рамки, проверьте результат" : "";
+        ToolTipService.SetToolTip(DeskewButton, applied ? label : angle != 0 ? $"Выровнять лист ({Math.Abs(angle):0.00}°){estimated}"
             : suggestions is null ? "Сначала нажмите «Распознать»."
             : frameKnown ? "Лист уже выровнен." : "Основная рамка не найдена.");
     }
@@ -879,7 +930,7 @@ public sealed partial class MainWindow : Window
 
     private async void ToggleCrop(object sender, RoutedEventArgs e)
     {
-        if (current is not { SourceHash: { } hash } row || !CropButton.IsEnabled || dragStart.HasValue) return;
+        if (current is not { SourceHash: not null } row || !CropButton.IsEnabled || dragStart.HasValue) return;
         var alignment = Alignment;
         var number = page;
         if (row.PendingPageCrops.Remove(number))
@@ -898,6 +949,35 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        await FindCropAsync();
+    }
+
+    private async void CropOrientationChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (syncingCropOrientation || current is not { } row || !CanChangeDocuments) return;
+        var number = page;
+        var horizontal = CropOrientation.SelectedIndex == 1;
+        var wasCropped = Alignment.Crop is not null;
+        row.SetCropOrientation(number, horizontal);
+        if (wasCropped) await SelectPageAsync(number);
+        else
+        {
+            PaintRegions();
+            FitSheet();
+            UpdateCommands();
+        }
+        if (current != row || page != number || row.HorizontalCropPages.Contains(number) != horizontal) return;
+        if (CropButton.IsEnabled) await FindCropAsync();
+        else ViewModel.Message = horizontal ? "Поле 20 мм сверху, остальные — по 5 мм." : "Поле 20 мм слева, остальные — по 5 мм.";
+    }
+
+    private async Task FindCropAsync()
+    {
+        if (current is not { SourceHash: { } hash } row || !CanChangeDocuments || cropSearch is not null) return;
+        var number = page;
+        var alignment = Alignment;
+        var horizontal = row.HorizontalCropPages.Contains(number);
+
         var path = row.Source;
         var turn = PreviewTurn;
         var hint = CurrentStamp;
@@ -910,10 +990,11 @@ public sealed partial class MainWindow : Window
             {
                 using var input = File.OpenRead(path);
                 if (RenameService.Hash(input) != hash) throw new InvalidDataException("PDF изменился. Откройте лист заново.");
-                return renderer.FindPageCrop(input, number, turn, alignment, hint, operation.Token);
+                return renderer.FindPageCrop(input, number, turn, alignment, hint, operation.Token, horizontal);
             }, operation.Token);
             operation.Token.ThrowIfCancellationRequested();
-            if (current != row || number != page || turn != PreviewTurn || alignment != Alignment) return;
+            if (current != row || number != page || turn != PreviewTurn || alignment != Alignment ||
+                row.HorizontalCropPages.Contains(number) != horizontal) return;
             if (crop is null)
             {
                 ViewModel.Message = "Не удалось уверенно найти основную рамку и подобрать формат. Проверьте ориентацию и перекос листа.";
@@ -925,7 +1006,9 @@ public sealed partial class MainWindow : Window
             row.Diagnostic = "Проверьте контур обрезки и подтвердите значения.";
             FitSheet();
             var warning = crop.HasOutsideInk ? " · За границей есть видимые отметки. Проверьте результат." : "";
-            ViewModel.Message = $"Предложение обрезки {crop.Format} · {crop.WidthMm} × {crop.HeightMm} мм · Поля 20/5/5/5 мм{warning} · Нажмите «Подтвердить».";
+            if (crop.RequiresReview) warning += " · Рамка восстановлена по сохранившимся сторонам. Проверьте контур и формат.";
+            var margins = horizontal ? "Поле 20 мм сверху, остальные — по 5 мм" : "Поле 20 мм слева, остальные — по 5 мм";
+            ViewModel.Message = $"Предложение обрезки {crop.Format} · {crop.WidthMm} × {crop.HeightMm} мм · {margins}{warning} · Нажмите «Подтвердить».";
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
@@ -1039,10 +1122,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateRegionGuidance()
     {
-        var needsFields = current is { Result: { } result } row &&
-            (result.Status == RecognitionStatus.Missing ||
-                result.Candidates is [{ } candidate] &&
-                (string.IsNullOrWhiteSpace(candidate.Designation) || string.IsNullOrWhiteSpace(candidate.Name))) &&
+        var needsFields = current is { Result: not null } row &&
             (string.IsNullOrWhiteSpace(row.Designation) || (row.RequireName && !row.HasDocumentName &&
                 row.SelectedCandidate?.Regions.Name.IsValid != false));
         ManualRegionsNotice.IsOpen = RegionControls.Visibility == Visibility.Visible &&
@@ -1134,7 +1214,7 @@ public sealed partial class MainWindow : Window
         CropOverlays.Children.Clear();
         if (Alignment.Crop is not null) return;
         if (current?.PendingPageCrops.TryGetValue(page, out var crop) == true)
-            Draw(crop.Bounds.Rotate((4 - PreviewTurn) & 3), Colors.DodgerBlue, true, CropOverlays);
+            Draw(crop.Bounds.Rotate((4 - PreviewTurn) & 3), crop.RequiresReview ? Colors.DarkOrange : Colors.DodgerBlue, true, CropOverlays);
         var recognized = current?.SelectedCandidate;
         var fields = recognized?.Page == page ? recognized.Regions : null;
         if ((stamp ?? fields?.TitleBlock) is { } block) Draw(block, Colors.DodgerBlue, true);
@@ -1310,6 +1390,8 @@ public sealed partial class MainWindow : Window
             if (cropped > 0) summary += $" Будет сохранена обрезка листов: {cropped}.";
             if (edits.Any(edit => edit.Crop?.HasOutsideInk == true))
                 summary += " На некоторых листах за границей обрезки замечены отметки.";
+            if (edits.Any(edit => edit.Crop?.RequiresReview == true))
+                summary += " На некоторых листах рамка восстановлена по сохранившимся сторонам. Проверьте контуры и формат в предпросмотре.";
             var details = skipped.Select(plan => $"{Path.GetFileName(plan.Source)}\n{plan.Message}")
                 .Concat(pending.Select(plan => string.Equals(plan.Source, plan.Target, StringComparison.OrdinalIgnoreCase)
                     ? $"{Path.GetFileName(plan.Source)}\nСохранить правки листов в этом PDF."

@@ -230,7 +230,7 @@
                                             <MenuFlyoutItem Text="Распознать" Tag="{x:Bind}" Click="AnalyzeDocumentFromMenu" Visibility="{x:Bind IsFile}"/>
                                             <MenuFlyoutItem Text="Разбить" Tag="{x:Bind}" Click="SplitFromMenu" Visibility="{x:Bind IsFile}"/>
                                             <MenuFlyoutItem Text="Убрать из группы" Tag="{x:Bind}" Click="DetachMergePage"
-                                                            Visibility="{x:Bind ManuallyAssigned, Mode=OneWay}"/>
+                                                            Visibility="{x:Bind InMergeProposal, Mode=OneWay}"/>
                                             <MenuFlyoutItem Text="{x:Bind RemoveQueueLabel}" Tag="{x:Bind}" Click="RemoveDocumentFromMenu"/>
                                         </MenuFlyout>
                                     </Grid.ContextFlyout>
@@ -305,8 +305,8 @@
                             <Button x:Name="PreviousButton" Content="‹" Click="PreviousPage" IsEnabled="False" AutomationProperties.Name="Предыдущий лист"/>
                             <TextBlock x:Name="PageLabel" Text="—" MinWidth="40" TextAlignment="Center" VerticalAlignment="Center"/>
                             <Button x:Name="NextButton" Content="›" Click="NextPage" IsEnabled="False" AutomationProperties.Name="Следующий лист"/>
-                            <Button Content="−" Click="ZoomOut" AutomationProperties.Name="Уменьшить масштаб"/>
-                            <Button Content="+" Click="ZoomIn" AutomationProperties.Name="Увеличить масштаб"/>
+                            <Button x:Name="ZoomOutButton" Content="−" Click="ZoomOut" AutomationProperties.Name="Уменьшить масштаб"/>
+                            <Button x:Name="ZoomInButton" Content="+" Click="ZoomIn" AutomationProperties.Name="Увеличить масштаб"/>
                             <Button x:Name="RotateLeftButton" Content="↶" Click="RotateLeft" IsEnabled="False"
                                     AutomationProperties.Name="Повернуть лист на 90° влево" ToolTipService.ToolTip="Повернуть лист на 90° влево"/>
                             <Button x:Name="RotateRightButton" Content="↷" Click="RotateRight" IsEnabled="False"
@@ -353,7 +353,15 @@
                         </Grid>
                     </Border>
                     <StackPanel Grid.Row="2" Spacing="5">
-                    <Button x:Name="CropButton" Content="Обрезать по основной рамке" Click="ToggleCrop" IsEnabled="False"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="CropButton" Content="Найти границу обрезки" Click="ToggleCrop" IsEnabled="False"/>
+                        <ComboBox x:Name="CropOrientation" SelectedIndex="0" MinWidth="160" IsEnabled="False"
+                                  SelectionChanged="CropOrientationChanged" AutomationProperties.Name="Ориентация обрезки"
+                                  ToolTipService.ToolTip="Вертикальная: поле 20 мм слева. Горизонтальная: поле 20 мм сверху. Остальные поля — по 5 мм.">
+                            <ComboBoxItem Content="Вертикальная"/>
+                            <ComboBoxItem Content="Горизонтальная"/>
+                        </ComboBox>
+                    </StackPanel>
                     <StackPanel x:Name="RegionControls" Spacing="5" Visibility="Collapsed">
                         <InfoBar x:Name="ManualRegionsNotice" Severity="Warning" IsClosable="False"
                                  Title="Нужно уточнить графы" Message="Обведите графы на листе или заполните поля ниже.">
@@ -405,7 +413,7 @@
                                  LostFocus="MergeFieldsChanged" Visibility="Collapsed"/>
                         <TextBlock Text="{Binding Diagnostic, Mode=OneWay}" TextWrapping="Wrap"
                                    AutomationProperties.LiveSetting="Polite"/>
-                        <Button HorizontalAlignment="Right" Content="Подтвердить значения" Click="ConfirmValues"/>
+                        <Button x:Name="ConfirmValuesButton" HorizontalAlignment="Right" Content="Подтвердить значения" Click="ConfirmValues"/>
                     </StackPanel>
                     </StackPanel>
                 </Grid>

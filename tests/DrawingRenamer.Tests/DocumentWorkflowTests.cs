@@ -2,6 +2,25 @@ namespace DrawingRenamer.Tests;
 
 public sealed class DocumentWorkflowTests : IDisposable
 {
+    [Fact]
+    public void MergeOrderReportsMissingDuplicateAndOutOfRangeNumbersByFile()
+    {
+        var first = new DocumentRow("first.pdf") { Designation = "A", DocumentName = "Корпус", SheetNumberText = "1" };
+        var next = new DocumentRow("next.pdf") { Designation = "A", DocumentName = "2", SheetNumberText = "1" };
+        var last = new DocumentRow("last.pdf") { Designation = "A", DocumentName = "3" };
+        var group = new MergeProposal("C:\\test", "A", [first, next, last]);
+        Assert.False(group.CanMerge);
+        foreach (var row in group.Pages) Assert.Contains(row.OriginalName, group.OrderDiagnostic);
+        Assert.Contains("повторяется", group.OrderDiagnostic);
+        next.SheetNumberText = "4";
+        Assert.Contains("1…3", group.OrderDiagnostic);
+        next.SheetNumberText = "2";
+        last.SheetNumberText = "3";
+        Assert.True(group.CanMerge);
+        Assert.Empty(group.OrderDiagnostic);
+        Assert.Equal(new[] { "Корпус", "2", "3" }, group.Pages.Select(row => row.DocumentName));
+    }
+
     private readonly string folder = Directory.CreateTempSubdirectory("drawing-workflow-").FullName;
 
     private DocumentRow ConfirmedRow(string file)
@@ -108,30 +127,87 @@ public sealed class DocumentWorkflowTests : IDisposable
         Assert.Equal(2, Assert.Single(row.Request.PageAlignments!).Key);
     }
 
-    [Fact]
-    public void ContinuationConfirmationStillValidatesNamesAndIsRevokedOutsideTheGroup()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ChangingCropOrientationDiscardsTheOldCropAndKeepsTextAndOtherPages(bool confirmed)
     {
-        var first = ConfirmedRow("first.pdf");
+        var row = ConfirmedRow("orientation.pdf");
+        var crop = new PageCrop("А4", 210, 297, new(.05, .05, .9, .9), 0, false);
+        row.PendingPageCrops[2] = crop;
+        row.PageAlignments[1] = new(1.2, 1);
+        if (confirmed) row.PageAlignments[1] = row.PageAlignments[1] with { Crop = crop };
+        else row.PendingPageCrops[1] = crop;
+        Assert.True(row.SetCropOrientation(1, horizontal: true));
+        Assert.Contains(1, row.HorizontalCropPages);
+        Assert.DoesNotContain(2, row.HorizontalCropPages);
+        Assert.False(row.Confirmed);
+        Assert.Equal("Проверить", row.Status);
+        Assert.False(row.PendingPageCrops.ContainsKey(1));
+        Assert.Same(crop, row.PendingPageCrops[2]);
+        Assert.Null(row.PageAlignments[1].Crop);
+        Assert.Equal(1.2, row.PageAlignments[1].Angle);
+        Assert.Equal("A", row.Designation);
+        Assert.Equal("PART", row.DocumentName);
+        row.SetCropOrientation(1, horizontal: false);
+        Assert.Empty(row.HorizontalCropPages);
+    }
+
+    [Fact]
+    public void CropOrientationSurvivesFirstAnalysisAndIsClearedWhenPdfChanges()
+    {
+        var row = new DocumentRow(Path.Combine(folder, "orientation.pdf"));
+        row.SetCropOrientation(1, horizontal: true);
+        row.Apply(new(RecognitionStatus.Review, 1, [], "") { SourceHash = "first-version" });
+        Assert.Contains(1, row.HorizontalCropPages);
+        row.Apply(new(RecognitionStatus.Review, 1, [], "") { SourceHash = "first-version" });
+        Assert.Contains(1, row.HorizontalCropPages);
+        row.Apply(new(RecognitionStatus.Review, 1, [], "") { SourceHash = "changed-version" });
+        Assert.Empty(row.HorizontalCropPages);
+    }
+
+    [Fact]
+    public void ContinuationConfirmationAllowsNoNameAndStillValidatesEnteredFields()
+    {
         var next = ConfirmedRow("next.pdf");
-        next.RequireName = true;
         next.Use(new("A", "", 1, 0, new(Area.Full, default), "PDF"));
         next.InMergeProposal = true;
         next.PendingPageCrops[1] = new("А4", 210, 297, new(.05, .05, .9, .9), 0, false);
-        Assert.False(next.Confirm(next.SourceHash!));
         next.Designation = "A/";
-        Assert.False(next.Confirm(next.SourceHash!, first));
+        Assert.False(next.Confirm(next.SourceHash!));
         next.Designation = "A";
-        first.DocumentName = "";
-        Assert.False(next.Confirm(next.SourceHash!, first));
+        next.DocumentName = "PART/";
+        Assert.False(next.Confirm(next.SourceHash!));
         Assert.Single(next.PendingPageCrops);
-        first.DocumentName = "PART";
-        Assert.True(next.Confirm(next.SourceHash!, first));
+        next.DocumentName = "";
+        Assert.True(next.Confirm(next.SourceHash!));
         Assert.Empty(next.DocumentName);
         Assert.Empty(next.PendingPageCrops);
         Assert.NotNull(next.PageAlignments[1].Crop);
         next.InMergeProposal = false;
-        Assert.False(next.Confirmed);
-        Assert.NotNull(next.NameError);
+        Assert.True(next.Confirmed);
+        Assert.Null(next.NameError);
+        Assert.Equal("A.pdf", next.NewName);
+    }
+
+    [Fact]
+    public void MergeNamePrefersAPageWithATitleAndAcceptsACompletelyUntitledGroup()
+    {
+        var first = ConfirmedRow("first.pdf");
+        first.Designation = "AB-01";
+        first.DocumentName = "";
+        first.SheetNumberText = "1";
+        var second = ConfirmedRow("second.pdf");
+        second.Designation = "AB‒01";
+        second.SheetNumberText = "2";
+        var group = new MergeProposal(folder, first.Designation, [first, second]);
+        Assert.Same(second, group.NamedSheet);
+        Assert.Equal("AB-01_PART.pdf", group.FileName);
+        Assert.True(group.CanMerge);
+        second.DocumentName = "";
+        Assert.Same(first, group.NamedSheet);
+        Assert.Equal("AB-01.pdf", group.FileName);
+        Assert.True(group.CanMerge);
     }
 
     [Fact]
@@ -321,12 +397,14 @@ public sealed class DocumentWorkflowTests : IDisposable
         Assert.Equal(row.NewName, Path.GetFileName(Assert.Single(RenameService.Preview([row.Request])).Target));
     }
 
-    [Fact]
-    public void TypeOnlyRecognitionCanBeConfirmedWithAnEmptyVisibleName()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TypeOnlyRecognitionCanBeConfirmedWithAnEmptyVisibleName(bool requireName)
     {
         var row = ConfirmedRow("specification.pdf");
         var typeOnly = new Candidate("A", "Спецификация", 1, 0, new(Area.Full, Area.Full), "OCR");
-        row.RequireName = true;
+        row.RequireName = requireName;
         var missing = typeOnly with { Name = "", Page = 2 };
         row.Apply(new(RecognitionStatus.Review, 2, [typeOnly, missing], "Review") { SourceHash = row.SourceHash });
 
@@ -342,8 +420,8 @@ public sealed class DocumentWorkflowTests : IDisposable
         row.Use(missing);
         Assert.Empty(row.DocumentName);
         Assert.False(row.HasDocumentName);
-        Assert.Empty(row.NewName);
-        Assert.False(row.Confirm(row.SourceHash!));
+        Assert.Equal(requireName ? "" : "A.pdf", row.NewName);
+        Assert.Equal(!requireName, row.Confirm(row.SourceHash!));
     }
 
     [Fact]

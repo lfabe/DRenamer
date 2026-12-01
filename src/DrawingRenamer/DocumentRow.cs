@@ -57,10 +57,12 @@ public sealed partial class DocumentRow : ObservableObject
     {
         MergeProposal = proposal;
         Source = proposal.Label;
-        Diagnostic = proposal.CanMerge ? "Сохранить листы этой группы в один PDF" : "Проверьте имя и номера листов группы";
+        Diagnostic = proposal.CanMerge ? "Сохранить листы этой группы в один PDF"
+            : $"Проверьте имя и номера листов группы. {proposal.OrderDiagnostic}".TrimEnd();
         OnPropertyChanged(nameof(GroupLabel));
     }
     internal bool MergeEligible { get; set; }
+    internal int AnalyzedPageCount { get; set; }
     internal int? SheetNumber => int.TryParse(SheetNumberText.Trim(), out var number) && number > 0 ? number : null;
 
     public string OriginalName => Path.GetFileName(Source);
@@ -71,6 +73,28 @@ public sealed partial class DocumentRow : ObservableObject
     public Dictionary<int, int> PageRotations { get; } = [];
     internal Dictionary<int, PageAlignment> PageAlignments { get; } = [];
     internal Dictionary<int, PageCrop> PendingPageCrops { get; } = [];
+    internal HashSet<int> HorizontalCropPages { get; } = [];
+
+    internal bool SetCropOrientation(int page, bool horizontal)
+    {
+        var changed = horizontal ? HorizontalCropPages.Add(page) : HorizontalCropPages.Remove(page);
+        if (!changed) return false;
+        var hadCrop = PendingPageCrops.Remove(page);
+        if (PageAlignments.TryGetValue(page, out var alignment) && alignment.Crop is not null)
+        {
+            var leveling = alignment with { Crop = null };
+            if (leveling == PageAlignment.Original) PageAlignments.Remove(page);
+            else PageAlignments[page] = leveling;
+            hadCrop = true;
+        }
+        if (hadCrop)
+        {
+            Confirmed = false;
+            Status = "Проверить";
+            Diagnostic = "Ориентация обрезки изменена. Найдите границу заново и проверьте контур.";
+        }
+        return hadCrop;
+    }
     internal IReadOnlyDictionary<int, PageAlignment>? AvailableAlignments { get; private set; }
     internal void SetAvailableAlignments(IReadOnlyDictionary<int, PageAlignment>? alignments)
     {
@@ -105,6 +129,7 @@ public sealed partial class DocumentRow : ObservableObject
     {
         if (SourceHash != result.SourceHash)
         {
+            if (SourceHash is not null) HorizontalCropPages.Clear();
             PageRotations.Clear();
             PageAlignments.Clear();
             PendingPageCrops.Clear();
@@ -113,6 +138,7 @@ public sealed partial class DocumentRow : ObservableObject
         SheetNumberText = "";
         SourceHash = result.SourceHash;
         Result = result;
+        AnalyzedPageCount = result.PageCount;
         SetAvailableAlignments(result.PageAlignments);
         SelectedCandidate = null;
         Designation = "";
@@ -148,7 +174,7 @@ public sealed partial class DocumentRow : ObservableObject
         DocumentName = candidate.NameWithoutDocumentType ?? "";
         Edited();
         var source = candidate.OcrConfidence is { } confidence ? $"Лист {candidate.Page} · OCR {confidence:P0}." : $"Лист {candidate.Page} ·";
-        var guidance = DocumentName.Length == 0
+        var guidance = string.IsNullOrWhiteSpace(DocumentName)
             ? "Для имени файла используется обозначение."
             : "Проверьте обе графы.";
         Diagnostic = NameError ?? $"{source} {guidance}";
@@ -209,9 +235,7 @@ public sealed partial class DocumentRow : ObservableObject
     public void InvalidateVersion(string? hash = null) =>
         Apply(new(RecognitionStatus.Review, 0, [], "PDF изменился. Проверьте графы заново.") { SourceHash = hash });
 
-    public bool Confirm(string hash) => Confirm(hash, null);
-
-    internal bool Confirm(string hash, DocumentRow? namedSheet)
+    public bool Confirm(string hash, DocumentRow? namedSheet = null)
     {
         if (!ObserveVersion(hash)) return false;
         var name = InMergeProposal && !HasDocumentName && SelectedCandidate?.Regions.Name.IsValid == false
@@ -272,12 +296,43 @@ internal sealed class MergeProposal(string folder, string designation, DocumentR
     public DocumentRow[] Pages { get; } = pages;
     public DocumentRow[] Ordered => Pages.OrderBy(page => page.SheetNumber ?? int.MaxValue).ToArray();
     public DocumentRow? NamedSheet => Ordered.Where(page => page.NewName.Length > 0 &&
-        string.Equals(page.Designation.Trim(), Designation, StringComparison.OrdinalIgnoreCase))
-        .OrderByDescending(page => page.HasDocumentName).FirstOrDefault();
-    public string? FileName => NamedSheet?.NewName;
+        string.Equals(MakeKey(Folder, page.Designation), Key, StringComparison.OrdinalIgnoreCase))
+        .OrderByDescending(page => !string.IsNullOrWhiteSpace(page.DocumentName)).FirstOrDefault();
+    public string? FileName
+    {
+        get
+        {
+            if (NamedSheet?.NewName is not { } name) return null;
+            var target = Path.Combine(Folder, name);
+            if (!Pages.Any(page => string.Equals(page.Source, target, StringComparison.OrdinalIgnoreCase))) return name;
+            var merged = Path.GetFileNameWithoutExtension(name) + "_объединено.pdf";
+            return merged.Length <= 255 ? merged : null;
+        }
+    }
     public string Label => FileName ?? $"{Designation}.pdf";
     public bool CanMerge => FileName is not null && Ordered.Select(page => page.SheetNumber)
         .SequenceEqual(Enumerable.Range(1, Pages.Length).Select(number => (int?)number));
 
-    internal static string MakeKey(string folder, string designation) => $"{folder}\0{designation.Trim()}";
+    public string OrderDiagnostic
+    {
+        get
+        {
+            var duplicates = Pages.Where(row => row.SheetNumber.HasValue).GroupBy(row => row.SheetNumber)
+                .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+            return string.Join("; ", Pages.Select(row =>
+            {
+                var problem = row.SheetNumber switch
+                {
+                    null => "номер листа не указан или некорректен",
+                    var number when number > Pages.Length => $"укажите номер в диапазоне 1…{Pages.Length}",
+                    var number when duplicates.Contains(number) => $"номер листа {number} повторяется",
+                    _ => null
+                };
+                return problem is null ? null : $"{row.OriginalName}: {problem}";
+            }).Where(problem => problem is not null));
+        }
+    }
+
+    internal static string MakeKey(string folder, string designation) =>
+        $"{folder}\0{DrawingAnalyzer.NormalizeDesignation(designation)}";
 }

@@ -511,6 +511,136 @@ public sealed class RecognitionTests : IDisposable
         return sheet with { Content = sheet.Content + $"\nBT /F1 8 Tf 455 62 Td ({number}) Tj ET\n" };
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SeparatePagesMergeWithoutBatchSplittingAndKeepAnAlreadyRenamedFirstPage(bool figureDash)
+    {
+        const string designation = "ABCD-123456.001";
+        using var renamer = new RenameService(Path.Combine(folder, "merge-history.json"));
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { OcrEnabled = false, Renamer = renamer };
+        var first = Pdf(NumberedSheet(designation, 1));
+        await model.AddDocumentsAsync([first]);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        var firstRow = Assert.Single(model.Rows);
+        await model.MoveAsync([firstRow.Request]);
+        var firstHash = RenameService.Hash(firstRow.Source);
+        var firstPath = firstRow.Source;
+        Assert.False(firstRow.Included);
+
+        var continuation = ContinuationSheet(595, 842, 0, left: false);
+        continuation = continuation with { Content = continuation.Content.Replace("Group A", designation) };
+        var second = Pdf(continuation);
+        var third = Pdf(continuation with { Content = continuation.Content.Replace("(2) Tj", "(3) Tj") });
+        await model.AddDocumentsAsync([second, third]);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        if (figureDash)
+        {
+            foreach (var row in model.Rows.Where(row => row != firstRow)) row.Designation = row.Designation.Replace('-', '‒');
+            model.RefreshMergeProposals();
+        }
+        Assert.False(model.SplitScanBatches);
+        var group = Assert.Single(model.MergeProposals);
+        Assert.Equal(new int?[] { 1, 2, 3 }, group.Ordered.Select(row => row.SheetNumber));
+        Assert.True(group.CanMerge);
+        Assert.Same(firstRow, group.NamedSheet);
+        Assert.EndsWith("_объединено.pdf", group.FileName);
+        model.SplitScanBatches = true;
+        model.SplitScanBatches = false;
+        Assert.Single(model.MergeProposals);
+        await model.ConfirmIncludedAsync();
+        Assert.All(group.Pages, row => Assert.True(row.Confirmed));
+        Assert.All(group.Ordered.Skip(1), row => Assert.Empty(row.DocumentName));
+        var target = Path.Combine(folder, group.FileName!);
+        await model.MergeAsync(group);
+        using var merged = UglyToad.PdfPig.PdfDocument.Open(target);
+        Assert.Equal(3, merged.NumberOfPages);
+        Assert.Equal(firstHash, RenameService.Hash(firstPath));
+        Assert.True(File.Exists(second));
+        Assert.True(File.Exists(third));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManuallyConfirmedPagesBeforeFirstAnalysisKeepTheirFieldsAndFormAGroup(bool numbered)
+    {
+        const string designation = "ПЭ.ВР-0711.300.00.000";
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { OcrEnabled = false };
+        var files = Enumerable.Range(1, 3).Select(number => Pdf(numbered
+            ? NumberedSheet("ABCD.123456.001", number) : Sheet(595, 842, 0))).ToArray();
+        await model.AddDocumentsAsync(files);
+        var names = new[] { "Набор вытяжных коробов", "2", "3" };
+        for (var i = 0; i < model.Rows.Count; i++)
+        {
+            model.Rows[i].Designation = designation;
+            model.Rows[i].DocumentName = names[i];
+        }
+        await model.ConfirmIncludedAsync();
+        Assert.All(model.Rows, row => { Assert.True(row.Confirmed); Assert.Null(row.Result); });
+
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+
+        var group = Assert.Single(model.MergeProposals);
+        Assert.Equal(3, group.Pages.Length);
+        Assert.Equal(names, model.Rows.Select(row => row.DocumentName));
+        Assert.All(model.Rows, row => { Assert.True(row.Confirmed); Assert.Equal(designation, row.Designation); });
+        if (numbered) Assert.True(group.CanMerge);
+        else
+        {
+            Assert.False(group.CanMerge);
+            Assert.All(model.Rows, row => Assert.Empty(row.SheetNumberText));
+            foreach (var row in model.Rows) Assert.Contains(row.OriginalName, group.OrderDiagnostic);
+            await model.MergeAsync(group);
+            Assert.All(files, file => Assert.True(File.Exists(file)));
+            Assert.Equal(3, model.Rows.Count);
+            for (var i = 0; i < model.Rows.Count; i++) model.Rows[i].SheetNumberText = (i + 1).ToString();
+            model.RefreshMergeProposals();
+            group = Assert.Single(model.MergeProposals);
+            Assert.True(group.CanMerge);
+        }
+        var output = Path.Combine(folder, group.FileName!);
+        Assert.False(File.Exists(output));
+        await model.MergeAsync(group);
+        using var merged = File.OpenRead(output);
+        Assert.Equal(3, new PdfRenderer().CountPages(merged, default));
+    }
+
+    [Fact]
+    public async Task AutomaticMergeCanBeDeclinedAndThePagesRenamedSeparately()
+    {
+        using var renamer = new RenameService(Path.Combine(folder, "declined-history.json"));
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { OcrEnabled = false, Renamer = renamer };
+        await model.AddDocumentsAsync([Pdf(NumberedSheet("ABCD.123456.001", 1)), Pdf(NumberedSheet("ABCD.123456.001", 2))]);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Single(model.MergeProposals);
+        var excluded = model.Rows[1];
+        model.DetachMergePage(excluded);
+        model.RefreshMergeProposals();
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Empty(model.MergeProposals);
+        Assert.All(model.Rows, row => Assert.False(row.InMergeProposal));
+        model.Rows[0].DocumentName = "Деталь 1";
+        model.Rows[1].DocumentName = "Деталь 2";
+        await model.ConfirmIncludedAsync();
+        var requests = model.Rows.Select(row => row.Request).ToArray();
+        Assert.All(RenameService.Preview(requests), result => Assert.Equal(MoveStatus.Pending, result.Status));
+        await model.MoveAsync(requests);
+        Assert.All(model.Rows, row => Assert.Equal("Переименован", row.Status));
+        Assert.Empty(model.MergeProposals);
+        excluded.Designation = "ABCD.123456.002";
+        model.RefreshMergeProposals();
+        excluded.Designation = model.Rows[0].Designation;
+        model.RefreshMergeProposals();
+        Assert.Single(model.MergeProposals);
+        model.DetachMergePage(excluded);
+        File.AppendAllText(excluded.Source, "\n% changed PDF version\n");
+        excluded.Included = true;
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Single(model.MergeProposals);
+    }
+
     [Fact]
     public void LaterTitleSheetsAreFoundAndDifferentPairsRequireReview()
     {
@@ -725,7 +855,7 @@ public sealed class RecognitionTests : IDisposable
         Assert.Equal(RecognitionStatus.Review, result.Status);
         var candidate = Assert.Single(result.Candidates);
         Assert.False(candidate.Verified);
-        Assert.Equal("АБВГ.123456‒02", candidate.Designation);
+        Assert.Equal("АБВГ.123456-02", candidate.Designation);
         Assert.Equal("Корпус основной", candidate.Name, ignoreCase: true);
         Assert.NotNull(RenameService.FileName(candidate.Designation, candidate.Name));
         Assert.True(candidate.Regions.Designation.IsValid && candidate.Regions.Name.IsValid);
@@ -740,6 +870,85 @@ public sealed class RecognitionTests : IDisposable
         using var input = File.OpenRead(Pdf(TiltedDrawingFrame(degrees)));
         var alignment = Assert.IsType<PageAlignment>(new PdfRenderer().FindPageAlignment(input, 1, null, default));
         Assert.InRange(alignment.Angle, degrees - .15, degrees + .15);
+    }
+
+    [Theory]
+    [InlineData(-1.2, 0)]
+    [InlineData(0, 0)]
+    [InlineData(1.2, 90)]
+    public void DamagedMainFrameOffersEstimatedAlignmentAndACropForReview(double degrees, int rotation)
+    {
+        using var input = File.OpenRead(Pdf(DamagedDrawingFrame(degrees) with { Rotation = rotation }));
+        var renderer = new PdfRenderer();
+        var alignment = Assert.IsType<PageAlignment>(renderer.FindPageAlignment(input, 1, null, default));
+        Assert.Equal(degrees != 0, alignment.IsEstimated);
+        Assert.InRange(alignment.Angle, degrees - .15, degrees + .15);
+        var crop = Assert.IsType<PageCrop>(renderer.FindPageCrop(input, 1, (4 - rotation / 90) & 3, alignment, null, default));
+        Assert.True(crop.RequiresReview);
+        Assert.Equal(("А4", 297, 210), (crop.Format, crop.WidthMm, crop.HeightMm));
+    }
+
+    [Fact]
+    public void MainFrameAlignmentDoesNotRequireAFittingPaperFormat()
+    {
+        using var input = File.OpenRead(Pdf(DamagedDrawingFrame(1.2, 470)));
+        var renderer = new PdfRenderer();
+        var alignment = Assert.IsType<PageAlignment>(renderer.FindPageAlignment(input, 1, null, default));
+        Assert.True(alignment.IsEstimated);
+        Assert.InRange(alignment.Angle, 1.05, 1.35);
+        Assert.Null(renderer.FindPageCrop(input, 1, 0, alignment, null, default));
+    }
+
+    [Fact]
+    public void EstimatedAlignmentKeepsOcrOnTheOriginalImage()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "scan-recovered-frame.pdf");
+        var analyzer = new DrawingAnalyzer();
+        var options = new RecognitionOptions(true, "rus") { DetectPageAlignment = true };
+        var recovered = analyzer.Analyze(path, options, default);
+        Assert.True(recovered.PageAlignments![1].IsEstimated);
+        Assert.InRange(recovered.PageAlignments[1].Angle, 1.05, 1.35);
+        var original = analyzer.Analyze(path, options with
+        {
+            SavedPageAlignments = new Dictionary<string, IReadOnlySet<int>> { [recovered.SourceHash!] = new HashSet<int> { 1 } }
+        }, default);
+        var candidate = Assert.Single(recovered.Candidates);
+        Assert.Equal("АБВГ.123456.001", candidate.Designation);
+        Assert.Equal("Корпус основной", candidate.Name, ignoreCase: true);
+        Assert.Equal(original.Candidates, recovered.Candidates);
+    }
+
+    [Fact]
+    public async Task RecoveredCropIsOnlyAppliedAfterOperatorConfirmation()
+    {
+        var path = Pdf(DamagedDrawingFrame(1.2));
+        var hash = RenameService.Hash(path);
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { AutoPrepareScans = true, OcrEnabled = false };
+        var row = new DocumentRow(path);
+        model.Rows.Add(row);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.True(Assert.Single(row.PendingPageCrops).Value.RequiresReview);
+        Assert.Null(row.PageAlignments[1].Crop);
+        Assert.False(row.Confirmed);
+        Assert.Contains("Восстановленные рамки: 1", row.Diagnostic);
+        row.Designation = "ABCD.123456.001";
+        await model.ConfirmAsync(row);
+        Assert.True(row.Confirmed);
+        Assert.Empty(row.PendingPageCrops);
+        Assert.True(row.PageAlignments[1].Crop!.RequiresReview);
+        Assert.Equal(hash, RenameService.Hash(path));
+    }
+
+    private static Page DamagedDrawingFrame(double degrees, double height = 534)
+    {
+        FormattableString content = $"""
+            q 1 0 0 1 421 297.5 cm
+            {Math.Cos(degrees * Math.PI / 180):0.000000} {Math.Sin(degrees * Math.PI / 180):0.000000} {-Math.Sin(degrees * Math.PI / 180):0.000000} {Math.Cos(degrees * Math.PI / 180):0.000000} -421 -297.5 cm
+            1.4 w 9 12 814 {height + 30} re S
+            1.4 w 24 27 784 {height} re S
+            1 g 18 20 30 20 re f 18 {height + 16} 30 30 re f Q
+            """;
+        return new(842, 595, 0, FormattableString.Invariant(content));
     }
 
     private static Page TiltedDrawingFrame(double degrees, int rotation = 0)
@@ -1016,18 +1225,97 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0, 0)]
-    [InlineData(90, 3)]
-    public void CropNormalizesPdfPaperAndMarginsAndUndoRestoresOriginal(int rotation, int turn)
+    [InlineData(0)]
+    [InlineData(90)]
+    [InlineData(270)]
+    public void CropUsesTheMainLeftFrameInsteadOfASpecificationColumn(int rotation)
     {
-        var source = Pdf(new Page(650, 900, rotation, """
-            1.4 w 86.19 38.31 519.76 821.38 re S
-            0 0 1 rg 13 459 7 7 re f
+        var rows = string.Join("\n", Enumerable.Range(0, 55).Select(i =>
+            FormattableString.Invariant($"86.19 {65 + 13 * i} m 605.95 {65 + 13 * i} l S")));
+        var path = Pdf(new Page(650, 900, rotation, """
+            1.4 w 30 24.26 590 834.44 re S
+            1.4 w 86.19 38.31 519.76 806.34 re S
+            1 g 84 400 4 60 re f 0 g
+            1.4 w 103.2 38.31 m 103.2 844.65 l S
+            1.4 w 142.38 38.31 m 142.38 844.65 l S
+            1.4 w 86.19 150 m 605.95 150 l S
+            """ + "\n" + rows));
+        using var input = File.OpenRead(path);
+        var crop = Assert.IsType<PageCrop>(new PdfRenderer().FindPageCrop(input, 1, (4 - rotation / 90) & 3,
+            PageAlignment.Original, null, default));
+        Assert.Equal(("А4", 210, 297), (crop.Format, crop.WidthMm, crop.HeightMm));
+        Assert.InRange(crop.Bounds.X * 650, 27, 33);
+        Assert.InRange(crop.Bounds.Right * 650, 618, 623);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(90, false)]
+    [InlineData(0, true)]
+    [InlineData(90, true)]
+    public void CropDoesNotTreatRegularSpecificationRowsAsEvidenceForAnInnerColumn(int rotation, bool withStamp)
+    {
+        var rows = string.Join("\n", Enumerable.Range(1, 57).Select(i =>
+            FormattableString.Invariant($"56.7 {14.2 + 14.17 * i} m 581.1 {14.2 + 14.17 * i} l S")));
+        var path = Pdf(new Page(595, 842, rotation, """
+            1 w 0 2.2 m 595 2.2 l S 0 839.8 m 595 839.8 l S
+            56.7 14.2 524.4 813.6 re S
+            73.7 14.2 m 73.7 827.8 l S
+            90.7 14.2 m 90.7 827.8 l S
+            113.4 14.2 m 113.4 827.8 l S
+            22.7 65 m 22.7 827.8 l S
+            """ + "\n" + rows));
+        using var input = File.OpenRead(path);
+        var turn = (4 - rotation / 90) & 3;
+        Area? stamp = withStamp ? new Area(56.7 / 595, (842 - 170d) / 842, 524.4 / 595, 155.8 / 842).Rotate(rotation / 90) : null;
+        var crop = Assert.IsType<PageCrop>(new PdfRenderer().FindPageCrop(input, 1, turn,
+            PageAlignment.Original, stamp, default));
+
+        Assert.Equal(("А4", 210, 297), (crop.Format, crop.WidthMm, crop.HeightMm));
+        var mainLeft = (56.7 - crop.Bounds.X * 595) / (crop.Bounds.Width * 595) * crop.WidthMm;
+        Assert.InRange(mainLeft, 19.7, 20.3);
+        Assert.InRange(crop.Bounds.Y * 842, -1, 1);
+        Assert.InRange(crop.Bounds.Bottom * 842, 841, 843);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(90)]
+    public void HorizontalCropMeasuresTheTopMarginFromTheMainFrameBelowAuxiliaryBoxes(int rotation)
+    {
+        var path = Pdf(new Page(842, 595, rotation, """
+            1 w 10 13 811 570 re S
+            1 w 24 27 m 807 27 l 807 563 l S
+            24 42 m 24 514 l S
+            180 529 m 180 563 l 419 563 l 419 529 l S
+            478 529 m 478 563 l 807 563 l S
+            .3 w 24 531 m 807 527 l S
             """));
+        using var input = File.OpenRead(path);
+        var crop = Assert.IsType<PageCrop>(new PdfRenderer().FindPageCrop(input, 1, (4 - rotation / 90) & 3,
+            PageAlignment.Original, null, default, horizontal: true));
+
+        Assert.Equal(("А4", 297, 210), (crop.Format, crop.WidthMm, crop.HeightMm));
+        // The main frame is at y=66 from the top; the service boxes start at y=32.
+        var mainTop = (66 - crop.Bounds.Y * 595) / (crop.Bounds.Height * 595) * crop.HeightMm;
+        Assert.InRange(mainTop, 19.7, 20.3);
+        Assert.True(crop.RequiresReview);
+    }
+
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(90, 3, false)]
+    [InlineData(0, 0, true)]
+    [InlineData(90, 3, true)]
+    public void CropNormalizesPdfPaperAndMarginsAndUndoRestoresOriginal(int rotation, int turn, bool horizontal)
+    {
+        var frame = horizontal ? "1.4 w 44.05 38.31 561.90 778.45 re S" : "1.4 w 86.19 38.31 519.76 821.38 re S";
+        var source = Pdf(new Page(650, 900, rotation, frame + "\n0 0 1 rg 13 459 7 7 re f"));
         var renderer = new PdfRenderer();
         PageCrop crop;
         using (var input = File.OpenRead(source))
-            crop = Assert.IsType<PageCrop>(renderer.FindPageCrop(input, 1, turn, PageAlignment.Original, null, default));
+            crop = Assert.IsType<PageCrop>(renderer.FindPageCrop(input, 1, turn, PageAlignment.Original, null, default, horizontal));
+        Assert.Equal(horizontal, crop.Horizontal);
         var original = RenameService.Hash(source);
         var service = new RenameService(Path.Combine(folder, "history.json"));
         var request = new RenameRequest(source, "ABCD.123456.001", "Рама")
@@ -1051,9 +1339,9 @@ public sealed class RecognitionTests : IDisposable
         var right = Center(across, across[^1]);
         var top = Center(down, down[0]);
         var bottom = Center(down, down[^1]);
-        Assert.InRange(left * 210d / raster.Width, 19.7, 20.3);
+        Assert.InRange(left * 210d / raster.Width, (horizontal ? 5 : 20) - .3, (horizontal ? 5 : 20) + .3);
         Assert.InRange((raster.Width - right) * 210d / raster.Width, 4.7, 5.3);
-        Assert.InRange(top * 297d / raster.Height, 4.7, 5.3);
+        Assert.InRange(top * 297d / raster.Height, (horizontal ? 20 : 5) - .3, (horizontal ? 20 : 5) + .3);
         Assert.InRange((raster.Height - bottom) * 297d / raster.Height, 4.7, 5.3);
         Assert.Equal(MoveStatus.Undone, Assert.Single(service.Undo()).Status);
         Assert.Equal(original, RenameService.Hash(source));
@@ -1063,13 +1351,30 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Fact]
-    public void CropRejectsAnIncompleteDrawingFrame()
+    public async Task AutomaticPreparationRespectsTheSelectedCropOrientation()
+    {
+        var source = Pdf(new Page(650, 900, 0, "1.4 w 44.05 38.31 561.90 778.45 re S"));
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { AutoPrepareScans = true, OcrEnabled = false };
+        var row = new DocumentRow(source);
+        row.SetCropOrientation(1, horizontal: true);
+        model.Rows.Add(row);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Contains(1, row.HorizontalCropPages);
+        Assert.True(Assert.Single(row.PendingPageCrops).Value.Horizontal);
+        Assert.Null(row.PageAlignments.GetValueOrDefault(1).Crop);
+        Assert.False(row.Confirmed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CropRejectsAnIncompleteDrawingFrame(bool horizontal)
     {
         var path = Pdf(new Page(650, 900, 0, """
             1 w 86 38 m 606 38 l 606 860 l 86 860 l S
             """));
         using var input = File.OpenRead(path);
-        Assert.Null(new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default));
+        Assert.Null(new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default, horizontal));
     }
 
     [Theory]
@@ -1189,9 +1494,11 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ConfirmingContinuationInAGroupAppliesItsCropBeforeMerge(bool batch)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ConfirmingContinuationInAGroupAppliesItsCropBeforeMerge(bool batch, bool requireName)
     {
         const string frame = "\n0.7 w 56 14 525 814 re S";
         var firstPage = NumberedSheet("ABCD.123456.001", 1);
@@ -1200,8 +1507,8 @@ public sealed class RecognitionTests : IDisposable
         var next = Pdf(nextPage with { Content = nextPage.Content.Replace("Group A", "ABCD.123456.001") + frame });
         var model = new MainViewModel(Path.Combine(folder, "settings.json"))
             { AutoPrepareScans = true, OcrEnabled = false, SplitScanBatches = true };
-        model.Rows.Add(new(first));
-        model.Rows.Add(new(next));
+        model.Rows.Add(new(first) { RequireName = requireName });
+        model.Rows.Add(new(next) { RequireName = requireName });
         await model.AnalyzeCommand.ExecuteAsync(null);
         var group = Assert.Single(model.MergeProposals);
         Assert.True(group.CanMerge);
@@ -1240,12 +1547,14 @@ public sealed class RecognitionTests : IDisposable
         Assert.Empty(row.PageAlignments);
     }
 
-    [Fact]
-    public void CropRejectsAFormatOutlineWithoutAnInnerDrawingFrame()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CropRejectsAFormatOutlineWithoutAnInnerDrawingFrame(bool horizontal)
     {
         var path = Pdf(new Page(650, 900, 0, "1 w 29 28 595.28 841.89 re S"));
         using var input = File.OpenRead(path);
-        Assert.Null(new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default));
+        Assert.Null(new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default, horizontal));
     }
 
     [Fact]
@@ -1565,11 +1874,13 @@ public sealed class RecognitionTests : IDisposable
         }
     }
 
-    [Fact]
-    public void GroupSpecificationUsesFirstSheetAndIgnoresPairsInContinuationTable()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(270)]
+    public async Task GroupSpecificationUsesFirstSheetAndIgnoresPairsInContinuationTable(int rotation)
     {
         var first = Sheet(842, 595, 0);
-        var continuation = ContinuationSheet(842, 595, 0, left: false);
+        var continuation = ContinuationSheet(842, 595, rotation, left: false);
         var path = Pdf(first, continuation with { Content = continuation.Content + """
 
             62 66 525 113 re S
@@ -1585,6 +1896,15 @@ public sealed class RecognitionTests : IDisposable
         Assert.Equal(1, candidate.Page);
         Assert.Equal("ABCD.123456.001", candidate.Designation);
         Assert.Equal("MAIN HOUSING", candidate.Name);
+        Assert.Equal(0, result.PageTurns![1]);
+        Assert.Equal((4 - rotation / 90) & 3, result.PageTurns[2]);
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { AutoPrepareScans = true, OcrEnabled = false };
+        var row = new DocumentRow(path);
+        model.Rows.Add(row);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Equal((4 - rotation / 90) & 3, row.PageRotations.GetValueOrDefault(2));
+        Assert.Equal("ABCD.123456.001", row.Designation);
+        Assert.Equal("MAIN HOUSING", row.DocumentName);
     }
 
     [Theory]
@@ -1791,12 +2111,46 @@ public sealed class RecognitionTests : IDisposable
     [InlineData(" АБВГ . 123456 . 001   СБ ", false, "АБВГ.123456.001 СБ")]
     [InlineData("ABC.O0123.O01", true, "ABC.00123.001")]
     [InlineData("ABC.O0123.O01", false, "ABC.O0123.O01")]
-    [InlineData("AB.O1‒02", true, "AB.01‒02")]
-    [InlineData("AB.O1‒02", false, "AB.O1‒02")]
-    [InlineData("АБ — 01", true, "АБ - 01")]
+    [InlineData("AB.O1‒02", true, "AB.01-02")]
+    [InlineData("AB.O1‒02", false, "AB.O1-02")]
+    [InlineData("ПЭ.ВР-О711.300.00.000", true, "ПЭ.ВР-0711.300.00.000")]
+    [InlineData("ПЭ.ВР-О711.300.00.000", false, "ПЭ.ВР-О711.300.00.000")]
+    [InlineData("АБ.ОП-O7O1.OO1-О2 СБ", true, "АБ.ОП-0701.001-02 СБ")]
+    [InlineData("AB.OO-ОО", true, "AB.00-ОО")]
+    [InlineData("AB-OP1.O1", true, "AB-OP1.01")]
+    [InlineData("AB-ОП1.О1", true, "AB-ОП1.01")]
+    [InlineData("AB-o71o.1o0.O01", true, "AB-0710.100.001")]
+    [InlineData("АБ — 01", true, "АБ-01")]
     [InlineData("АБ—01", false, "АБ-01")]
     public void DesignationNormalizationKeepsSourceCharactersUnlessOcr(string source, bool ocr, string expected) =>
         Assert.Equal(expected, DrawingAnalyzer.NormalizeDesignation(source, ocr));
+
+    [Theory]
+    [InlineData("-")]
+    [InlineData("\u00AD")]
+    [InlineData("‐")]
+    [InlineData("‑")]
+    [InlineData("‒")]
+    [InlineData("–")]
+    [InlineData("—")]
+    [InlineData("―")]
+    [InlineData("⁃")]
+    [InlineData("⁻")]
+    [InlineData("₋")]
+    [InlineData("−")]
+    [InlineData("➖")]
+    [InlineData("﹘")]
+    [InlineData("﹣")]
+    [InlineData("－")]
+    public void RecognizedDashesBecomeKeyboardHyphensInBothFieldsAndFileNames(string dash)
+    {
+        var designation = DrawingAnalyzer.NormalizeDesignation($"ПЭ.ВП {dash} 0711.130.06.100", ocr: true);
+        var name = DrawingAnalyzer.NormalizeOcrName($"Фланец{dash}переходник");
+        Assert.Equal("ПЭ.ВП-0711.130.06.100", designation);
+        Assert.Equal("Фланец-переходник", name);
+        Assert.Equal(name, DrawingAnalyzer.NormalizeName($"Фланец{dash}переходник"));
+        Assert.Equal("ПЭ.ВП-0711.130.06.100_Фланец-переходник.pdf", RenameService.FileName(designation, name));
+    }
 
     [Theory]
     [InlineData("Соединитель Сдорочный чертеж", "Соединитель Сборочный чертеж")]

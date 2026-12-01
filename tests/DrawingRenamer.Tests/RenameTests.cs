@@ -125,7 +125,7 @@ public sealed class RenameTests : IDisposable
 
     [Fact]
     public void AllowsTheSameDrawingCharactersInBothFields() =>
-        Assert.Equal("АБВГ.123456.001 СБ ‒ A_ЧЕРТЁЖ 2.1 ‒ B.pdf",
+        Assert.Equal("АБВГ.123456.001 СБ - A_ЧЕРТЁЖ 2.1 - B.pdf",
             RenameService.FileName("АБВГ.123456.001 СБ ‒ A", "ЧЕРТЁЖ 2.1 ‒ B"));
 
     [Fact]
@@ -190,13 +190,44 @@ public sealed class RenameTests : IDisposable
         Assert.Equal(expected, RenameService.FileName("АБВГ.001 СБ", title));
 
     [Fact]
-    public void TypeOnlyTitleStillChecksReservedNamesAndMissingTitleUsesTheSetting()
+    public void EmptyAndTypeOnlyTitlesStillCheckReservedNames()
     {
         Assert.Null(RenameService.FileName("CON", "Спецификация", out var reserved));
         Assert.Contains("зарезервированного", reserved);
-        Assert.Equal("A.pdf", RenameService.FileName("A", ""));
-        Assert.Null(RenameService.FileName("A", "  ", "_", out var missing, requireName: true));
-        Assert.Contains("снимите флажок «Требовать наименование»", missing);
+        Assert.Equal("A.pdf", RenameService.FileName("A", "", out var missing));
+        Assert.Null(missing);
+        Assert.Null(RenameService.FileName("CON", ""));
+    }
+
+    [Fact]
+    public void RequiredTitleKeepsTheVersion111SettingAndRecoveryHint()
+    {
+        Assert.Null(RenameService.FileName("A", "  ", "_", out var error, requireName: true));
+        Assert.Contains("снимите флажок «Требовать наименование»", error);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void OrdinaryHyphenAndMissingTitleProduceADesignationOnlyName(string title)
+    {
+        Assert.Equal("ПЭ.ВР-0711.200.00.000 СБ.pdf",
+            RenameService.FileName("ПЭ.ВР-0711.200.00.000 СБ", title, out var error));
+        Assert.Null(error);
+    }
+
+    [Fact]
+    public void RenamingWithoutATitlePreservesBytesAndCanBeUndone()
+    {
+        var source = Source("scan.pdf");
+        var hash = RenameService.Hash(source);
+        using var service = new RenameService(Path.Combine(root, "optional-title-history.json"));
+        var moved = Assert.Single(service.Execute([new(source, "ПЭ.ВР-0711.200.00.000 СБ", "") { ExpectedHash = hash }]));
+        Assert.Equal(MoveStatus.Moved, moved.Status);
+        Assert.Equal("ПЭ.ВР-0711.200.00.000 СБ.pdf", Path.GetFileName(moved.Target));
+        Assert.Equal(hash, RenameService.Hash(moved.Target!));
+        Assert.Equal(MoveStatus.Undone, Assert.Single(service.Undo()).Status);
+        Assert.Equal(hash, RenameService.Hash(source));
     }
 
     [Fact]

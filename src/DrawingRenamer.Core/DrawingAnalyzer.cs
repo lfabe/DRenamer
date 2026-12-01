@@ -29,6 +29,7 @@ public sealed record RecognitionResult(RecognitionStatus Status, int PageCount, 
 {
     public string? SourceHash { get; init; }
     public IReadOnlyDictionary<int, PageAlignment>? PageAlignments { get; init; }
+    public IReadOnlyDictionary<int, int>? PageTurns { get; init; }
 }
 
 public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
@@ -43,6 +44,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         var continuations = new List<Candidate>();
         var incomplete = new List<Candidate>();
         var sheetLayouts = new List<LocatedTitle>();
+        var layoutTurns = new List<(int Page, int Turn)>();
         var pageAlignments = options.DetectPageAlignment ? new Dictionary<int, PageAlignment>() : null;
         var recognitionViews = new Dictionary<int, (PageAlignment Alignment, double Width, double Height)>();
         var pages = 0;
@@ -82,7 +84,8 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                             {
                                 if (alreadyAligned?.Contains(number) == true) alignment = PageAlignment.Original;
                                 pageAlignments?.Add(number, alignment);
-                                if (options.OcrEnabled && isScan && alignment != PageAlignment.Original)
+                                // Estimated geometry is for operator review; keep the proven OCR view unchanged.
+                                if (options.OcrEnabled && isScan && !alignment.IsEstimated && alignment != PageAlignment.Original)
                                 {
                                     recognitionAlignment = alignment;
                                     recognitionViews[number] = (alignment, width, height);
@@ -105,6 +108,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                         found.AddRange(Find(rasterLines, width, height, templates, token));
                         if (page is null || page.NumberOfImages > 0) scan = raster;
                     }
+                    layoutTurns.AddRange(found.Where(title => title.Verified).Select(title => (number, title.Turn)));
                     if (options.ReadSheetNumber && pages == 1) sheetLayouts.AddRange(found);
                     if (found.FirstOrDefault(title => title.IsContinuation) is { } continuation)
                     {
@@ -181,6 +185,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                             turn => renderer.Render(path, number, Area.Full, 2300, token, turn, recognitionAlignment), token))
                             .DistinctBy(s => (s.Regions, s.Turn, s.Slope)))
                         {
+                            layoutTurns.Add((number, stamp.Turn));
                             if (options.ReadSheetNumber && pages == 1 && stamp.Regions.TitleBlock is { } bounds)
                                 sheetLayouts.Add(new(stamp.Template, bounds.Rotate(stamp.Turn), stamp.Turn, true));
                             var candidate = ReadText(sheet, number, stamp.Regions, stamp.Turn, false)
@@ -296,6 +301,8 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         };
         if (pageAlignments is not null && pageAlignments.Count < pages)
             diagnostic += " Основная рамка найдена не на всех листах. Автовыравнивание и обрезка этих листов недоступны.";
+        if (pageAlignments?.Values.Any(alignment => alignment.IsEstimated) == true)
+            diagnostic += " Наклон определён по сохранившимся сторонам основной рамки. Проверьте выравнивание и обрезку; текст прочитан с исходного изображения.";
         pairs = pairs.Select(candidate =>
         {
             if (!recognitionViews.TryGetValue(candidate.Page, out var view)) return candidate;
@@ -306,7 +313,12 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                 regions.TitleBlock is { } block ? Map(block) : null) };
         }).ToArray();
         log?.Info("Recognition", $"Completed. Source={path}; Status={status}; Pages={pages}; FailedPages={failed}; Candidates={pairs.Length}; ElapsedMs={clock.ElapsedMilliseconds}; {diagnostic}");
-        return new(status, pages, pairs, diagnostic) { SourceHash = sourceHash, PageAlignments = pageAlignments };
+        var pageTurns = matches.Concat(continuations).Concat(incomplete).GroupBy(candidate => candidate.Page)
+            .Where(group => group.Select(candidate => candidate.Turn).Distinct().Count() == 1)
+            .ToDictionary(group => group.Key, group => group.First().Turn);
+        foreach (var group in layoutTurns.GroupBy(layout => layout.Page).Where(group => group.Select(layout => layout.Turn).Distinct().Count() == 1))
+            pageTurns.TryAdd(group.Key, group.First().Turn);
+        return new(status, pages, pairs, diagnostic) { SourceHash = sourceHash, PageAlignments = pageAlignments, PageTurns = pageTurns };
     }
 
     private int? ReadSheetNumber(string path, Candidate candidate, IReadOnlyList<LocatedTitle> layouts,
@@ -446,7 +458,6 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         {
             var result = Read(candidate.Regions.Designation, isDesignation: true);
             designation = NormalizeDesignation(result.Text, ocr: true);
-            if (scan is not null) designation = designation.Replace('-', '‒');
             confidence = result.Confidence;
             designationScore = result.Score;
             englishFirst = designation.Any(c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z') &&
@@ -532,7 +543,8 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
 
     public static string NormalizeDashes(string value) => value.Replace('—', '-');
 
-    public static string NormalizeName(string value) => NormalizeDashes(NormalizeWhitespace(value));
+    public static string NormalizeName(string value) => Regex.Replace(NormalizeWhitespace(value),
+        @"[\p{Pd}\u00AD\u2043\u207B\u208B\u2212\u2796]", "-");
 
     private static string NormalizeWhitespace(string value) => Regex.Replace(value.Normalize(NormalizationForm.FormC),
         @"(?<besideDash> +(?=[—-])|(?<=[—-]) +)|\s+", match =>
@@ -559,11 +571,12 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
 
     public static string NormalizeDesignation(string value, bool ocr = false)
     {
-        var normalized = NormalizeWhitespace(value).Replace('‐', '-').Replace('–', '-');
+        var normalized = NormalizeName(value);
         normalized = Regex.Replace(normalized, @"\s*([.\-])\s*", "$1");
-        normalized = NormalizeDashes(normalized);
-        return ocr ? Regex.Replace(normalized, @"(?<=\.)([OОoо0-9]+)(?=\.|-|\u2012|\s|$)",
-            m => m.Value.Replace('O', '0').Replace('О', '0').Replace('o', '0').Replace('о', '0')) : normalized;
+        // After a hyphen an all-letter suffix may be intentional; require a digit before replacing O with zero.
+        return ocr ? Regex.Replace(normalized, @"(?<=[.\-])([OОoо0-9]+)(?=\.|-|\s|$)",
+            m => normalized[m.Index - 1] == '.' || m.Value.Any(char.IsDigit)
+                ? m.Value.Replace('O', '0').Replace('О', '0').Replace('o', '0').Replace('о', '0') : m.Value) : normalized;
     }
 
     private static bool HasBothFields(Candidate candidate) => candidate.Designation.Length > 0 && candidate.Name.Length > 0;

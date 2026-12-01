@@ -133,16 +133,7 @@ public sealed partial class MainViewModel : ObservableObject
         foreach (var row in Rows) row.RequireName = value;
         RefreshMergeProposals();
     }
-    partial void OnSplitScanBatchesChanged(bool value)
-    {
-        SettingsMessage = "";
-        if (!value)
-        {
-            manualMergeAssignments.Clear();
-            foreach (var row in Rows) row.MergeEligible = false;
-            RefreshMergeProposals();
-        }
-    }
+    partial void OnSplitScanBatchesChanged(bool value) => SettingsMessage = "";
     partial void OnScannerWatchEnabledChanged(bool value)
     {
         if (value) ScannerCreatedAfter = DateTimeOffset.Now;
@@ -162,6 +153,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly HashSet<string> excludedFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ScannerInbox.FileVersion> handledBatches = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<DocumentRow, string> manualMergeAssignments = [];
+    private readonly Dictionary<DocumentRow, (string? Hash, string Key)> declinedMergePages = [];
     private ScannerInbox? scannerInbox;
     private bool checkingScanner;
     private bool scannerUnavailable;
@@ -306,7 +298,7 @@ public sealed partial class MainViewModel : ObservableObject
                 });
                 if (autoPrepare)
                     await AnalyzeRowsAsync(Rows.Where(row => prepared.Contains(row.Source, StringComparer.OrdinalIgnoreCase) &&
-                        IsPending(row)).ToArray(), force: false, requireReview: true, proposeMerges: true, prepareScans: true);
+                        IsPending(row)).ToArray(), force: false, requireReview: true, prepareScans: true);
                 return;
             }
             AddRows(ready);
@@ -530,8 +522,12 @@ public sealed partial class MainViewModel : ObservableObject
 
     internal void RefreshMergeProposals()
     {
+        foreach (var (row, declined) in declinedMergePages.ToArray())
+            if (!Rows.Contains(row) || row.SourceHash != declined.Hash || !SameMergeKey(NaturalMergeKey(row), declined.Key))
+                declinedMergePages.Remove(row);
         var eligible = Rows.Where(row => row.MergeEligible && row.SourceHash is not null).ToArray();
-        var natural = eligible.Where(row => !manualMergeAssignments.ContainsKey(row) && !string.IsNullOrWhiteSpace(row.Designation))
+        var natural = eligible.Where(row => !declinedMergePages.ContainsKey(row) &&
+                !manualMergeAssignments.ContainsKey(row) && !string.IsNullOrWhiteSpace(row.Designation))
             .ToLookup(NaturalMergeKey, StringComparer.OrdinalIgnoreCase);
         foreach (var (row, key) in manualMergeAssignments.ToArray())
             if (!Rows.Contains(row) || !natural.Contains(key)) manualMergeAssignments.Remove(row);
@@ -557,9 +553,11 @@ public sealed partial class MainViewModel : ObservableObject
 
     internal void DetachMergePage(DocumentRow row)
     {
-        if (Busy || !manualMergeAssignments.Remove(row)) return;
+        if (Busy || !Rows.Contains(row) || !row.InMergeProposal) return;
+        manualMergeAssignments.Remove(row);
+        declinedMergePages[row] = (row.SourceHash, NaturalMergeKey(row));
         RefreshMergeProposals();
-        Message = "Лист исключён из ручного состава группы.";
+        Message = "Лист исключён из группы. Его можно переименовать отдельно.";
     }
 
     internal Task AttachMergePagesAsync(MergeProposal proposal, IEnumerable<DocumentRow> selection) => WorkAsync(async () =>
@@ -599,6 +597,8 @@ public sealed partial class MainViewModel : ObservableObject
 
         foreach (var row in pages)
         {
+            declinedMergePages.Remove(row);
+            row.AnalyzedPageCount = 1;
             row.MergeEligible = true;
             manualMergeAssignments[row] = current.Key;
         }
@@ -613,7 +613,7 @@ public sealed partial class MainViewModel : ObservableObject
         var current = MergeProposals.FirstOrDefault(group => SameMergeKey(group.Key, proposal.Key));
         if (current is null || !current.CanMerge || current.FileName is not { } fileName || SeparatorError is not null)
         {
-            Message = "Укажите корректное имя и номера листов без пропусков или повторов.";
+            Message = $"Укажите корректное имя и номера листов без пропусков или повторов. {current?.OrderDiagnostic}".TrimEnd();
             return;
         }
         if (current.Pages.Any(row => !Rows.Contains(row) || !row.MergeEligible || row.SourceHash is null ||
@@ -680,14 +680,14 @@ public sealed partial class MainViewModel : ObservableObject
 
     [RelayCommand]
     private Task AnalyzeAsync() => AnalyzeRowsAsync(Rows.Where(r => r.Included).ToArray(), false,
-        proposeMerges: SplitScanBatches, prepareScans: AutoPrepareScans);
+        prepareScans: AutoPrepareScans);
 
     public Task AnalyzeDocumentAsync(DocumentRow row) => Rows.Contains(row)
-        ? AnalyzeRowsAsync([row], true, proposeMerges: SplitScanBatches && row.InMergeProposal,
+        ? AnalyzeRowsAsync([row], true,
             prepareScans: AutoPrepareScans) : Task.CompletedTask;
 
     private async Task AnalyzeRowsAsync(DocumentRow[] batch, bool force, bool requireReview = false,
-        bool proposeMerges = false, bool prepareScans = false)
+        bool prepareScans = false)
     {
         if (Busy || batch.Length == 0) return;
         log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}");
@@ -723,20 +723,32 @@ public sealed partial class MainViewModel : ObservableObject
                     }
                     Message = $"Анализ {index + 1} из {batch.Length} · {row.OriginalName}";
                     var result = await Task.Run(() => analyzer.Analyze(row.Source,
-                        options with { ReadSheetNumber = proposeMerges, DetectPageAlignment = true,
+                        options with { ReadSheetNumber = true, DetectPageAlignment = true,
                             SavedPageAlignments = savedPageAlignments }, operation.Token));
                     (Dictionary<int, PageAlignment> Edits, string Message)? prepared =
                         prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null ? await Task.Run(() =>
-                        PrepareScanPages(row.Source, result, operation.Token), operation.Token) : null;
+                        PrepareScanPages(row.Source, result, row.SourceHash is null || row.SourceHash == result.SourceHash
+                            ? row.HorizontalCropPages.ToHashSet() : [], operation.Token), operation.Token) : null;
                     operation.Token.ThrowIfCancellationRequested();
                     if (requireReview && result.Status == RecognitionStatus.Ready)
                         result = result with { Status = RecognitionStatus.Review, Diagnostic = "Проверьте обе графы и подтвердите значения." };
                     if (keepConfirmed && (result.SourceHash is null || result.SourceHash == row.SourceHash))
+                    {
+                        row.AnalyzedPageCount = result.SourceHash == row.SourceHash ? result.PageCount : 0;
                         row.SetAvailableAlignments(result.PageAlignments);
+                        var numbers = result.Candidates.Select(candidate => candidate.SheetNumber).OfType<int>().Distinct().ToArray();
+                        if (row.AnalyzedPageCount == 1 && string.IsNullOrWhiteSpace(row.SheetNumberText) && numbers is [var number])
+                            row.SheetNumberText = number.ToString();
+                    }
                     else row.Apply(result);
                     if (prepared is { } preparation)
                     {
                         row.PendingPageCrops.Clear();
+                        foreach (var (number, turn) in result.PageTurns ?? new Dictionary<int, int>())
+                        {
+                            if (turn == 0) row.PageRotations.Remove(number);
+                            else row.PageRotations[number] = turn;
+                        }
                         foreach (var (number, alignment) in preparation.Edits)
                         {
                             var leveling = alignment with { Crop = null };
@@ -757,8 +769,7 @@ public sealed partial class MainViewModel : ObservableObject
                     processed++;
                     Progress = 100d * (index + 1) / batch.Length;
                 }
-                if (proposeMerges)
-                    foreach (var row in batch) row.MergeEligible = row.Result?.PageCount == 1;
+                foreach (var row in batch) row.MergeEligible = row.AnalyzedPageCount == 1;
                 RefreshMergeProposals();
                 analysisClock.Stop();
                 var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
@@ -776,10 +787,11 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     private (Dictionary<int, PageAlignment> Edits, string Message) PrepareScanPages(
-        string path, RecognitionResult result, CancellationToken token)
+        string path, RecognitionResult result, IReadOnlySet<int> horizontalPages, CancellationToken token)
     {
         var edits = new Dictionary<int, PageAlignment>();
         var cropped = 0;
+        var recovered = 0;
         try
         {
             using var input = File.OpenRead(path);
@@ -793,14 +805,15 @@ public sealed partial class MainViewModel : ObservableObject
                 var candidates = result.Candidates.Where(candidate => candidate.Page == number).ToArray();
                 var turns = candidates.Select(candidate => candidate.Turn).Distinct().ToArray();
                 if (turns.Length > 1) continue;
-                var turn = turns.FirstOrDefault();
+                var turn = turns.Length == 0 ? result.PageTurns?.GetValueOrDefault(number) ?? 0 : turns[0];
                 var stamp = candidates.FirstOrDefault()?.Regions.TitleBlock;
                 if (alignment.Angle != 0) edits[number] = alignment;
                 try
                 {
-                    var crop = renderer.FindPageCrop(input, number, turn, alignment, stamp, token);
-                    if (crop is null || crop.HasOutsideInk) continue;
+                    var crop = renderer.FindPageCrop(input, number, turn, alignment, stamp, token, horizontalPages.Contains(number));
+                    if (crop is null || crop.HasOutsideInk && !crop.RequiresReview) continue;
                     edits[number] = alignment with { Crop = crop };
+                    if (crop.RequiresReview) recovered++;
                     cropped++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
@@ -817,6 +830,7 @@ public sealed partial class MainViewModel : ObservableObject
         var review = result.PageCount - cropped;
         log?.Info("ScanPreparation", $"Prepared. Source={path}; Cropped={cropped}; Review={review}");
         return (edits, $"Автоподготовка · Предложена обрезка листов: {cropped} · Проверьте обрезку вручную: {review}. " +
+            (recovered > 0 ? $"Восстановленные рамки: {recovered}. Проверьте стороны и формат перед подтверждением. " : "") +
             "Проверьте контур и графы. Обрезка применится после подтверждения и сохранится при переименовании или объединении.");
     }
 
@@ -949,7 +963,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (result.Status is MoveStatus.Moved or MoveStatus.Undone or MoveStatus.Copied or MoveStatus.CopyRemoved)
                 {
                     row.Included = false;
-                    row.MergeEligible = false;
+                    row.MergeEligible = row.AnalyzedPageCount == 1 && row.SourceHash is not null;
                 }
             }
             RefreshMergeProposals();
