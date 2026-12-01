@@ -693,14 +693,8 @@ public sealed partial class MainWindow : Window
     {
         UpdateCommands();
         var selected = Documents.SelectedItem as DocumentRow;
+        UpdateMergeDetails();
         var group = SelectedMergeGroup();
-        MergeDetails.Visibility = group is null ? Visibility.Collapsed : Visibility.Visible;
-        if (group is not null)
-        {
-            MergeOrder.Text = string.Join(Environment.NewLine, group.Ordered.Select(row =>
-                $"Лист {row.SheetNumber?.ToString() ?? "—"}   {row.OriginalName}"));
-            MergeDestination.Text = $"Итоговый файл: {group.Label}";
-        }
         SheetNumberInput.Visibility = selected is { IsFile: true, MergeEligible: true } ? Visibility.Visible : Visibility.Collapsed;
         Editor.Visibility = selected is { IsFile: true } ? Visibility.Visible : Visibility.Collapsed;
         RegionControls.Visibility = PageImage.Source is not null && Alignment.Crop is null ? Editor.Visibility : Visibility.Collapsed;
@@ -713,6 +707,19 @@ public sealed partial class MainWindow : Window
         Editor.DataContext = current;
         RefreshCandidates();
         await SelectPageAsync(current?.SelectedCandidate?.Page ?? 1);
+    }
+
+    private void UpdateMergeDetails()
+    {
+        var group = SelectedMergeGroup();
+        MergeDetails.Visibility = group is null ? Visibility.Collapsed : Visibility.Visible;
+        if (group is not null)
+        {
+            MergeOrder.Text = string.Join(Environment.NewLine, group.Ordered.Select(row =>
+                $"Лист {row.SheetNumber?.ToString() ?? "—"}   {row.OriginalName}")) +
+                (group.OrderDiagnostic.Length > 0 ? $"\n{group.OrderDiagnostic}" : "");
+            MergeDestination.Text = $"Итоговый файл: {group.Label}";
+        }
     }
 
     private async void RowChanged(object? sender, PropertyChangedEventArgs e)
@@ -728,7 +735,11 @@ public sealed partial class MainWindow : Window
             await SelectPageAsync(page);
         }
         if (e.PropertyName == nameof(DocumentRow.AvailableAlignments)) UpdateDeskewButton();
-        if (e.PropertyName == nameof(DocumentRow.SheetNumberText)) UpdateCommands();
+        if (e.PropertyName == nameof(DocumentRow.SheetNumberText))
+        {
+            UpdateCommands();
+            UpdateMergeDetails();
+        }
         if (e.PropertyName is nameof(DocumentRow.Designation) or nameof(DocumentRow.DocumentName) or
             nameof(DocumentRow.HasDocumentName) or nameof(DocumentRow.RequireName))
             UpdateRegionGuidance();
@@ -787,13 +798,13 @@ public sealed partial class MainWindow : Window
         {
             if (row is null) return;
             var path = row.Source;
-            var knownCount = row.Result?.PageCount;
+            var knownCount = row.AnalyzedPageCount;
             var alignment = Alignment;
             var result = await Task.Run(() =>
             {
                 using var input = File.OpenRead(path);
                 var hash = RenameService.Hash(input);
-                var count = knownCount is > 0 ? knownCount.Value : renderer.CountPages(input, operation.Token);
+                var count = knownCount > 0 ? knownCount : renderer.CountPages(input, operation.Token);
                 var raw = renderer.Render(path, number, Area.Full, 1800, operation.Token);
                 var shown = alignment.Crop?.Preview(raw, alignment, operation.Token) ?? raw;
                 return (count, hash, raster: shown, originalSize: (raw.Width, raw.Height));

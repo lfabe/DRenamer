@@ -2,6 +2,25 @@ namespace DrawingRenamer.Tests;
 
 public sealed class DocumentWorkflowTests : IDisposable
 {
+    [Fact]
+    public void MergeOrderReportsMissingDuplicateAndOutOfRangeNumbersByFile()
+    {
+        var first = new DocumentRow("first.pdf") { Designation = "A", DocumentName = "Корпус", SheetNumberText = "1" };
+        var next = new DocumentRow("next.pdf") { Designation = "A", DocumentName = "2", SheetNumberText = "1" };
+        var last = new DocumentRow("last.pdf") { Designation = "A", DocumentName = "3" };
+        var group = new MergeProposal("C:\\test", "A", [first, next, last]);
+        Assert.False(group.CanMerge);
+        foreach (var row in group.Pages) Assert.Contains(row.OriginalName, group.OrderDiagnostic);
+        Assert.Contains("повторяется", group.OrderDiagnostic);
+        next.SheetNumberText = "4";
+        Assert.Contains("1…3", group.OrderDiagnostic);
+        next.SheetNumberText = "2";
+        last.SheetNumberText = "3";
+        Assert.True(group.CanMerge);
+        Assert.Empty(group.OrderDiagnostic);
+        Assert.Equal(new[] { "Корпус", "2", "3" }, group.Pages.Select(row => row.DocumentName));
+    }
+
     private readonly string folder = Directory.CreateTempSubdirectory("drawing-workflow-").FullName;
 
     private DocumentRow ConfirmedRow(string file)

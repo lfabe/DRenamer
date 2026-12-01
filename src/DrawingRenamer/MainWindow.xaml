@@ -230,7 +230,7 @@
                                             <MenuFlyoutItem Text="Распознать" Tag="{x:Bind}" Click="AnalyzeDocumentFromMenu" Visibility="{x:Bind IsFile}"/>
                                             <MenuFlyoutItem Text="Разбить" Tag="{x:Bind}" Click="SplitFromMenu" Visibility="{x:Bind IsFile}"/>
                                             <MenuFlyoutItem Text="Убрать из группы" Tag="{x:Bind}" Click="DetachMergePage"
-                                                            Visibility="{x:Bind ManuallyAssigned, Mode=OneWay}"/>
+                                                            Visibility="{x:Bind InMergeProposal, Mode=OneWay}"/>
                                             <MenuFlyoutItem Text="{x:Bind RemoveQueueLabel}" Tag="{x:Bind}" Click="RemoveDocumentFromMenu"/>
                                         </MenuFlyout>
                                     </Grid.ContextFlyout>

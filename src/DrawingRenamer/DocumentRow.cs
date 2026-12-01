@@ -57,10 +57,12 @@ public sealed partial class DocumentRow : ObservableObject
     {
         MergeProposal = proposal;
         Source = proposal.Label;
-        Diagnostic = proposal.CanMerge ? "Сохранить листы этой группы в один PDF" : "Проверьте имя и номера листов группы";
+        Diagnostic = proposal.CanMerge ? "Сохранить листы этой группы в один PDF"
+            : $"Проверьте имя и номера листов группы. {proposal.OrderDiagnostic}".TrimEnd();
         OnPropertyChanged(nameof(GroupLabel));
     }
     internal bool MergeEligible { get; set; }
+    internal int AnalyzedPageCount { get; set; }
     internal int? SheetNumber => int.TryParse(SheetNumberText.Trim(), out var number) && number > 0 ? number : null;
 
     public string OriginalName => Path.GetFileName(Source);
@@ -136,6 +138,7 @@ public sealed partial class DocumentRow : ObservableObject
         SheetNumberText = "";
         SourceHash = result.SourceHash;
         Result = result;
+        AnalyzedPageCount = result.PageCount;
         SetAvailableAlignments(result.PageAlignments);
         SelectedCandidate = null;
         Designation = "";
@@ -309,6 +312,26 @@ internal sealed class MergeProposal(string folder, string designation, DocumentR
     public string Label => FileName ?? $"{Designation}.pdf";
     public bool CanMerge => FileName is not null && Ordered.Select(page => page.SheetNumber)
         .SequenceEqual(Enumerable.Range(1, Pages.Length).Select(number => (int?)number));
+
+    public string OrderDiagnostic
+    {
+        get
+        {
+            var duplicates = Pages.Where(row => row.SheetNumber.HasValue).GroupBy(row => row.SheetNumber)
+                .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+            return string.Join("; ", Pages.Select(row =>
+            {
+                var problem = row.SheetNumber switch
+                {
+                    null => "номер листа не указан или некорректен",
+                    var number when number > Pages.Length => $"укажите номер в диапазоне 1…{Pages.Length}",
+                    var number when duplicates.Contains(number) => $"номер листа {number} повторяется",
+                    _ => null
+                };
+                return problem is null ? null : $"{row.OriginalName}: {problem}";
+            }).Where(problem => problem is not null));
+        }
+    }
 
     internal static string MakeKey(string folder, string designation) =>
         $"{folder}\0{DrawingAnalyzer.NormalizeDesignation(designation)}";

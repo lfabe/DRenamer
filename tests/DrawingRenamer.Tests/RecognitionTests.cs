@@ -560,6 +560,87 @@ public sealed class RecognitionTests : IDisposable
         Assert.True(File.Exists(third));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManuallyConfirmedPagesBeforeFirstAnalysisKeepTheirFieldsAndFormAGroup(bool numbered)
+    {
+        const string designation = "ПЭ.ВР-0711.300.00.000";
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { OcrEnabled = false };
+        var files = Enumerable.Range(1, 3).Select(number => Pdf(numbered
+            ? NumberedSheet("ABCD.123456.001", number) : Sheet(595, 842, 0))).ToArray();
+        await model.AddDocumentsAsync(files);
+        var names = new[] { "Набор вытяжных коробов", "2", "3" };
+        for (var i = 0; i < model.Rows.Count; i++)
+        {
+            model.Rows[i].Designation = designation;
+            model.Rows[i].DocumentName = names[i];
+        }
+        await model.ConfirmIncludedAsync();
+        Assert.All(model.Rows, row => { Assert.True(row.Confirmed); Assert.Null(row.Result); });
+
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+
+        var group = Assert.Single(model.MergeProposals);
+        Assert.Equal(3, group.Pages.Length);
+        Assert.Equal(names, model.Rows.Select(row => row.DocumentName));
+        Assert.All(model.Rows, row => { Assert.True(row.Confirmed); Assert.Equal(designation, row.Designation); });
+        if (numbered) Assert.True(group.CanMerge);
+        else
+        {
+            Assert.False(group.CanMerge);
+            Assert.All(model.Rows, row => Assert.Empty(row.SheetNumberText));
+            foreach (var row in model.Rows) Assert.Contains(row.OriginalName, group.OrderDiagnostic);
+            await model.MergeAsync(group);
+            Assert.All(files, file => Assert.True(File.Exists(file)));
+            Assert.Equal(3, model.Rows.Count);
+            for (var i = 0; i < model.Rows.Count; i++) model.Rows[i].SheetNumberText = (i + 1).ToString();
+            model.RefreshMergeProposals();
+            group = Assert.Single(model.MergeProposals);
+            Assert.True(group.CanMerge);
+        }
+        var output = Path.Combine(folder, group.FileName!);
+        Assert.False(File.Exists(output));
+        await model.MergeAsync(group);
+        using var merged = File.OpenRead(output);
+        Assert.Equal(3, new PdfRenderer().CountPages(merged, default));
+    }
+
+    [Fact]
+    public async Task AutomaticMergeCanBeDeclinedAndThePagesRenamedSeparately()
+    {
+        using var renamer = new RenameService(Path.Combine(folder, "declined-history.json"));
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { OcrEnabled = false, Renamer = renamer };
+        await model.AddDocumentsAsync([Pdf(NumberedSheet("ABCD.123456.001", 1)), Pdf(NumberedSheet("ABCD.123456.001", 2))]);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Single(model.MergeProposals);
+        var excluded = model.Rows[1];
+        model.DetachMergePage(excluded);
+        model.RefreshMergeProposals();
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Empty(model.MergeProposals);
+        Assert.All(model.Rows, row => Assert.False(row.InMergeProposal));
+        model.Rows[0].DocumentName = "Деталь 1";
+        model.Rows[1].DocumentName = "Деталь 2";
+        await model.ConfirmIncludedAsync();
+        var requests = model.Rows.Select(row => row.Request).ToArray();
+        Assert.All(RenameService.Preview(requests), result => Assert.Equal(MoveStatus.Pending, result.Status));
+        await model.MoveAsync(requests);
+        Assert.All(model.Rows, row => Assert.Equal("Переименован", row.Status));
+        Assert.Empty(model.MergeProposals);
+        excluded.Designation = "ABCD.123456.002";
+        model.RefreshMergeProposals();
+        excluded.Designation = model.Rows[0].Designation;
+        model.RefreshMergeProposals();
+        Assert.Single(model.MergeProposals);
+        model.DetachMergePage(excluded);
+        File.AppendAllText(excluded.Source, "\n% changed PDF version\n");
+        excluded.Included = true;
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Single(model.MergeProposals);
+    }
+
     [Fact]
     public void LaterTitleSheetsAreFoundAndDifferentPairsRequireReview()
     {

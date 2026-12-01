@@ -153,6 +153,7 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly HashSet<string> excludedFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ScannerInbox.FileVersion> handledBatches = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<DocumentRow, string> manualMergeAssignments = [];
+    private readonly Dictionary<DocumentRow, (string? Hash, string Key)> declinedMergePages = [];
     private ScannerInbox? scannerInbox;
     private bool checkingScanner;
     private bool scannerUnavailable;
@@ -521,8 +522,12 @@ public sealed partial class MainViewModel : ObservableObject
 
     internal void RefreshMergeProposals()
     {
+        foreach (var (row, declined) in declinedMergePages.ToArray())
+            if (!Rows.Contains(row) || row.SourceHash != declined.Hash || !SameMergeKey(NaturalMergeKey(row), declined.Key))
+                declinedMergePages.Remove(row);
         var eligible = Rows.Where(row => row.MergeEligible && row.SourceHash is not null).ToArray();
-        var natural = eligible.Where(row => !manualMergeAssignments.ContainsKey(row) && !string.IsNullOrWhiteSpace(row.Designation))
+        var natural = eligible.Where(row => !declinedMergePages.ContainsKey(row) &&
+                !manualMergeAssignments.ContainsKey(row) && !string.IsNullOrWhiteSpace(row.Designation))
             .ToLookup(NaturalMergeKey, StringComparer.OrdinalIgnoreCase);
         foreach (var (row, key) in manualMergeAssignments.ToArray())
             if (!Rows.Contains(row) || !natural.Contains(key)) manualMergeAssignments.Remove(row);
@@ -548,9 +553,11 @@ public sealed partial class MainViewModel : ObservableObject
 
     internal void DetachMergePage(DocumentRow row)
     {
-        if (Busy || !manualMergeAssignments.Remove(row)) return;
+        if (Busy || !Rows.Contains(row) || !row.InMergeProposal) return;
+        manualMergeAssignments.Remove(row);
+        declinedMergePages[row] = (row.SourceHash, NaturalMergeKey(row));
         RefreshMergeProposals();
-        Message = "Лист исключён из ручного состава группы.";
+        Message = "Лист исключён из группы. Его можно переименовать отдельно.";
     }
 
     internal Task AttachMergePagesAsync(MergeProposal proposal, IEnumerable<DocumentRow> selection) => WorkAsync(async () =>
@@ -590,6 +597,8 @@ public sealed partial class MainViewModel : ObservableObject
 
         foreach (var row in pages)
         {
+            declinedMergePages.Remove(row);
+            row.AnalyzedPageCount = 1;
             row.MergeEligible = true;
             manualMergeAssignments[row] = current.Key;
         }
@@ -604,7 +613,7 @@ public sealed partial class MainViewModel : ObservableObject
         var current = MergeProposals.FirstOrDefault(group => SameMergeKey(group.Key, proposal.Key));
         if (current is null || !current.CanMerge || current.FileName is not { } fileName || SeparatorError is not null)
         {
-            Message = "Укажите корректное имя и номера листов без пропусков или повторов.";
+            Message = $"Укажите корректное имя и номера листов без пропусков или повторов. {current?.OrderDiagnostic}".TrimEnd();
             return;
         }
         if (current.Pages.Any(row => !Rows.Contains(row) || !row.MergeEligible || row.SourceHash is null ||
@@ -724,7 +733,13 @@ public sealed partial class MainViewModel : ObservableObject
                     if (requireReview && result.Status == RecognitionStatus.Ready)
                         result = result with { Status = RecognitionStatus.Review, Diagnostic = "Проверьте обе графы и подтвердите значения." };
                     if (keepConfirmed && (result.SourceHash is null || result.SourceHash == row.SourceHash))
+                    {
+                        row.AnalyzedPageCount = result.SourceHash == row.SourceHash ? result.PageCount : 0;
                         row.SetAvailableAlignments(result.PageAlignments);
+                        var numbers = result.Candidates.Select(candidate => candidate.SheetNumber).OfType<int>().Distinct().ToArray();
+                        if (row.AnalyzedPageCount == 1 && string.IsNullOrWhiteSpace(row.SheetNumberText) && numbers is [var number])
+                            row.SheetNumberText = number.ToString();
+                    }
                     else row.Apply(result);
                     if (prepared is { } preparation)
                     {
@@ -754,7 +769,7 @@ public sealed partial class MainViewModel : ObservableObject
                     processed++;
                     Progress = 100d * (index + 1) / batch.Length;
                 }
-                foreach (var row in batch) row.MergeEligible = row.Result?.PageCount == 1;
+                foreach (var row in batch) row.MergeEligible = row.AnalyzedPageCount == 1;
                 RefreshMergeProposals();
                 analysisClock.Stop();
                 var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
@@ -948,7 +963,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (result.Status is MoveStatus.Moved or MoveStatus.Undone or MoveStatus.Copied or MoveStatus.CopyRemoved)
                 {
                     row.Included = false;
-                    row.MergeEligible = row.Result?.PageCount == 1 && row.SourceHash is not null;
+                    row.MergeEligible = row.AnalyzedPageCount == 1 && row.SourceHash is not null;
                 }
             }
             RefreshMergeProposals();
