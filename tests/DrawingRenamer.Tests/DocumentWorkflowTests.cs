@@ -81,7 +81,7 @@ public sealed class DocumentWorkflowTests : IDisposable
         second.SheetNumberText = "2";
         var group = new MergeProposal(folder, first.Designation, [first, second]);
         Assert.Same(second, group.NamedSheet);
-        Assert.Equal("AB‒01_PART.pdf", group.FileName);
+        Assert.Equal("AB-01_PART.pdf", group.FileName);
         Assert.True(group.CanMerge);
         second.DocumentName = "";
         Assert.Same(first, group.NamedSheet);

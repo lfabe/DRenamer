@@ -774,7 +774,7 @@ public sealed class RecognitionTests : IDisposable
         Assert.Equal(RecognitionStatus.Review, result.Status);
         var candidate = Assert.Single(result.Candidates);
         Assert.False(candidate.Verified);
-        Assert.Equal("АБВГ.123456‒02", candidate.Designation);
+        Assert.Equal("АБВГ.123456-02", candidate.Designation);
         Assert.Equal("Корпус основной", candidate.Name, ignoreCase: true);
         Assert.NotNull(RenameService.FileName(candidate.Designation, candidate.Name));
         Assert.True(candidate.Regions.Designation.IsValid && candidate.Regions.Name.IsValid);
@@ -1062,6 +1062,30 @@ public sealed class RecognitionTests : IDisposable
         Assert.InRange(crop.Bounds.X * 650, 27, 33);
         Assert.InRange(crop.Bounds.Y * 900, 23, 29);
         Assert.InRange(crop.Bounds.Bottom * 900, 874, 878);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(90)]
+    [InlineData(270)]
+    public void CropUsesTheMainLeftFrameInsteadOfASpecificationColumn(int rotation)
+    {
+        var rows = string.Join("\n", Enumerable.Range(0, 55).Select(i =>
+            FormattableString.Invariant($"86.19 {65 + 13 * i} m 605.95 {65 + 13 * i} l S")));
+        var path = Pdf(new Page(650, 900, rotation, """
+            1.4 w 30 24.26 590 834.44 re S
+            1.4 w 86.19 38.31 519.76 806.34 re S
+            1 g 84 400 4 60 re f 0 g
+            1.4 w 103.2 38.31 m 103.2 844.65 l S
+            1.4 w 142.38 38.31 m 142.38 844.65 l S
+            1.4 w 86.19 150 m 605.95 150 l S
+            """ + "\n" + rows));
+        using var input = File.OpenRead(path);
+        var crop = Assert.IsType<PageCrop>(new PdfRenderer().FindPageCrop(input, 1, (4 - rotation / 90) & 3,
+            PageAlignment.Original, null, default));
+        Assert.Equal(("А4", 210, 297), (crop.Format, crop.WidthMm, crop.HeightMm));
+        Assert.InRange(crop.Bounds.X * 650, 27, 33);
+        Assert.InRange(crop.Bounds.Right * 650, 618, 623);
     }
 
     [Theory]
@@ -1840,10 +1864,37 @@ public sealed class RecognitionTests : IDisposable
     [InlineData(" АБВГ . 123456 . 001   СБ ", false, "АБВГ.123456.001 СБ")]
     [InlineData("ABC.O0123.O01", true, "ABC.00123.001")]
     [InlineData("ABC.O0123.O01", false, "ABC.O0123.O01")]
-    [InlineData("AB.O1‒02", true, "AB.01‒02")]
-    [InlineData("AB.O1‒02", false, "AB.O1‒02")]
+    [InlineData("AB.O1‒02", true, "AB.01-02")]
+    [InlineData("AB.O1‒02", false, "AB.O1-02")]
     public void DesignationNormalizationKeepsSourceCharactersUnlessOcr(string source, bool ocr, string expected) =>
         Assert.Equal(expected, DrawingAnalyzer.NormalizeDesignation(source, ocr));
+
+    [Theory]
+    [InlineData("-")]
+    [InlineData("\u00AD")]
+    [InlineData("‐")]
+    [InlineData("‑")]
+    [InlineData("‒")]
+    [InlineData("–")]
+    [InlineData("—")]
+    [InlineData("―")]
+    [InlineData("⁃")]
+    [InlineData("⁻")]
+    [InlineData("₋")]
+    [InlineData("−")]
+    [InlineData("➖")]
+    [InlineData("﹘")]
+    [InlineData("﹣")]
+    [InlineData("－")]
+    public void RecognizedDashesBecomeKeyboardHyphensInBothFieldsAndFileNames(string dash)
+    {
+        var designation = DrawingAnalyzer.NormalizeDesignation($"ПЭ.ВП {dash} 0711.130.06.100", ocr: true);
+        var name = DrawingAnalyzer.NormalizeOcrName($"Фланец{dash}переходник");
+        Assert.Equal("ПЭ.ВП-0711.130.06.100", designation);
+        Assert.Equal("Фланец-переходник", name);
+        Assert.Equal(name, DrawingAnalyzer.NormalizeName($"Фланец{dash}переходник"));
+        Assert.Equal("ПЭ.ВП-0711.130.06.100_Фланец-переходник.pdf", RenameService.FileName(designation, name));
+    }
 
     [Theory]
     [InlineData("Соединитель Сдорочный чертеж", "Соединитель Сборочный чертеж")]

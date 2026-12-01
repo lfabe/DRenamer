@@ -266,5 +266,5 @@ internal sealed class MergeProposal(string folder, string designation, DocumentR
         .SequenceEqual(Enumerable.Range(1, Pages.Length).Select(number => (int?)number));
 
     internal static string MakeKey(string folder, string designation) =>
-        $"{folder}\0{DrawingAnalyzer.NormalizeDesignation(designation).Replace('‒', '-')}";
+        $"{folder}\0{DrawingAnalyzer.NormalizeDesignation(designation)}";
 }

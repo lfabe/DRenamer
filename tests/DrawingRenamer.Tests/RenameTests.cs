@@ -125,7 +125,7 @@ public sealed class RenameTests : IDisposable
 
     [Fact]
     public void AllowsTheSameDrawingCharactersInBothFields() =>
-        Assert.Equal("АБВГ.123456.001 СБ ‒ A_ЧЕРТЁЖ 2.1 ‒ B.pdf",
+        Assert.Equal("АБВГ.123456.001 СБ - A_ЧЕРТЁЖ 2.1 - B.pdf",
             RenameService.FileName("АБВГ.123456.001 СБ ‒ A", "ЧЕРТЁЖ 2.1 ‒ B"));
 
     [Theory]

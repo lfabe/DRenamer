@@ -446,7 +446,6 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         {
             var result = Read(candidate.Regions.Designation, isDesignation: true);
             designation = NormalizeDesignation(result.Text, ocr: true);
-            if (scan is not null) designation = designation.Replace('-', '‒');
             confidence = result.Confidence;
             designationScore = result.Score;
             englishFirst = designation.Any(c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z') &&
@@ -530,7 +529,8 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         return true;
     }
 
-    public static string NormalizeName(string value) => Regex.Replace(value.Normalize(NormalizationForm.FormC),
+    public static string NormalizeName(string value) => Regex.Replace(
+        Regex.Replace(value.Normalize(NormalizationForm.FormC), @"[\p{Pd}\u00AD\u2043\u207B\u208B\u2212\u2796]", "-"),
         @"\s+", " ").Trim();
 
     internal static string NormalizeOcrName(string value)
@@ -554,9 +554,9 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
 
     public static string NormalizeDesignation(string value, bool ocr = false)
     {
-        var normalized = NormalizeName(value).Replace('‐', '-').Replace('–', '-').Replace('—', '-');
+        var normalized = NormalizeName(value);
         normalized = Regex.Replace(normalized, @"\s*([.\-])\s*", "$1");
-        return ocr ? Regex.Replace(normalized, @"(?<=\.)([OОoо0-9]+)(?=\.|-|\u2012|\s|$)",
+        return ocr ? Regex.Replace(normalized, @"(?<=\.)([OОoо0-9]+)(?=\.|-|\s|$)",
             m => m.Value.Replace('O', '0').Replace('О', '0').Replace('o', '0').Replace('о', '0')) : normalized;
     }
 
