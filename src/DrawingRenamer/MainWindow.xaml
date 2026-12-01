@@ -303,8 +303,8 @@
                             <Button x:Name="PreviousButton" Content="‹" Click="PreviousPage" IsEnabled="False" AutomationProperties.Name="Предыдущий лист"/>
                             <TextBlock x:Name="PageLabel" Text="—" MinWidth="40" TextAlignment="Center" VerticalAlignment="Center"/>
                             <Button x:Name="NextButton" Content="›" Click="NextPage" IsEnabled="False" AutomationProperties.Name="Следующий лист"/>
-                            <Button Content="−" Click="ZoomOut" AutomationProperties.Name="Уменьшить масштаб"/>
-                            <Button Content="+" Click="ZoomIn" AutomationProperties.Name="Увеличить масштаб"/>
+                            <Button x:Name="ZoomOutButton" Content="−" Click="ZoomOut" AutomationProperties.Name="Уменьшить масштаб"/>
+                            <Button x:Name="ZoomInButton" Content="+" Click="ZoomIn" AutomationProperties.Name="Увеличить масштаб"/>
                             <Button x:Name="RotateLeftButton" Content="↶" Click="RotateLeft" IsEnabled="False"
                                     AutomationProperties.Name="Повернуть лист на 90° влево" ToolTipService.ToolTip="Повернуть лист на 90° влево"/>
                             <Button x:Name="RotateRightButton" Content="↷" Click="RotateRight" IsEnabled="False"
@@ -411,7 +411,7 @@
                                  LostFocus="MergeFieldsChanged" Visibility="Collapsed"/>
                         <TextBlock Text="{Binding Diagnostic, Mode=OneWay}" TextWrapping="Wrap"
                                    AutomationProperties.LiveSetting="Polite"/>
-                        <Button HorizontalAlignment="Right" Content="Подтвердить значения" Click="ConfirmValues"/>
+                        <Button x:Name="ConfirmValuesButton" HorizontalAlignment="Right" Content="Подтвердить значения" Click="ConfirmValues"/>
                     </StackPanel>
                     </StackPanel>
                 </Grid>

@@ -51,6 +51,7 @@ public sealed partial class MainWindow : Window
     private readonly Windows.UI.ViewManagement.UISettings uiSettings = new();
     private bool updatingAllChecks;
     private bool syncingCropOrientation;
+    private (ButtonBase Button, object? Focus)? documentNavigationReturn;
     private Border? movingHeader;
     private DocumentRow? queueDragSource;
     private DocumentRow? queueDropTarget;
@@ -67,6 +68,14 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        foreach (var button in new ButtonBase[]
+        {
+            AddFilesButton, AddFolderButton, RecursiveCheckBox, RefreshButton, AnalyzeButton, ConfirmButton,
+            CancelButton, UndoButton, RenameButton, AllFilesCheckBox, PreviousButton, NextButton,
+            ZoomOutButton, ZoomInButton, RotateLeftButton, RotateRightButton, FitPageButton, FitStampButton,
+            DeskewButton, CropButton, StartManualRegionsButton, ToggleRegionsButton, MarkDesignationButton,
+            MarkNameButton, MarkStampButton, ReadRegionsButton, SaveRegionsButton, ConfirmValuesButton
+        }) button.Click += DocumentActionClicked;
         Documents.ItemsSource = visibleRows;
         UpdateScannerCutoff();
         ApplyTheme();
@@ -194,6 +203,30 @@ public sealed partial class MainWindow : Window
         ReadRegionsButton.IsEnabled = available && designation.HasValue;
         SaveRegionsButton.IsEnabled = available && designation.HasValue && name.HasValue;
         EmptyQueue.Visibility = ViewModel.Rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        RestoreDocumentNavigation();
+    }
+
+    private void DocumentActionClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ButtonBase button) return;
+        // Commands may disable the list after Click; wait until their initial focus changes have finished.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (closing) return;
+            documentNavigationReturn = (button, FocusManager.GetFocusedElement(Root.XamlRoot));
+            RestoreDocumentNavigation();
+        });
+    }
+
+    private void RestoreDocumentNavigation()
+    {
+        if (!CanChangeDocuments || documentNavigationReturn is not { } pending) return;
+        documentNavigationReturn = null;
+        var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
+        if (!ReferenceEquals(focus, pending.Button) && !ReferenceEquals(focus, pending.Focus)) return;
+        if (Documents.SelectedItem is { } selected && Documents.ContainerFromItem(selected) is Control item)
+            item.Focus(FocusState.Programmatic);
+        else if (Documents.Items.Count > 0) Documents.Focus(FocusState.Programmatic);
     }
 
     private QueueColumns FileQueueColumns => (QueueColumns)Root.Resources["FileQueueColumns"];
