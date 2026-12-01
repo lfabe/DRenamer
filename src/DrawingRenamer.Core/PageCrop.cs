@@ -70,7 +70,8 @@ internal static class DrawingFrameCrop
         var (w, h) = (raster.Width, raster.Height);
         if (Math.Min(w, h) < 160 || widthPt <= 0 || heightPt <= 0) return null;
         var (left, right) = FindRules(raster, vertical: true, token);
-        var (top, bottom) = FindRules(raster, vertical: false, token);
+        // Long frame rules can retain a slight bend after deskewing; keep OCR alignment checks unchanged.
+        var (top, bottom) = FindRules(raster, vertical: false, token, checkContent ? 3 : 1);
         var inkW = w / 3;
         var inkH = h / 3;
         var inkStride = inkW + 1;
@@ -198,7 +199,7 @@ internal static class DrawingFrameCrop
         }
     }
 
-    private static (Rule[], Rule[]) FindRules(Raster raster, bool vertical, CancellationToken token)
+    private static (Rule[], Rule[]) FindRules(Raster raster, bool vertical, CancellationToken token, int band = 1)
     {
         var (w, h) = (raster.Width, raster.Height);
         int Light(int x, int y) => PixelLight(raster, x, y);
@@ -215,9 +216,11 @@ internal static class DrawingFrameCrop
             for (var k = 0; k < count; k++)
             {
                 var along = (int)(length * (.23 + .54 * k / (count - 1)));
-                var background = Math.Min(At(p - 4, along), At(p + 4, along));
+                var background = Math.Min(At(p - band - 3, along), At(p + band + 3, along));
                 var center = At(p, along);
-                var contrast = background - Math.Min(center, Math.Min(At(p - 1, along), At(p + 1, along)));
+                var signal = center;
+                for (var across = -band; across <= band; across++) signal = Math.Min(signal, At(p + across, along));
+                var contrast = background - signal;
                 if (contrast < 18) continue;
                 hits++;
                 strength += Math.Min(contrast, 150) + Math.Clamp(background - center, 0, 150);

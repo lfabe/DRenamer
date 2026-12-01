@@ -1168,6 +1168,30 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0)]
+    [InlineData(90)]
+    public void HorizontalCropMeasuresTheTopMarginFromTheMainFrameBelowAuxiliaryBoxes(int rotation)
+    {
+        var path = Pdf(new Page(842, 595, rotation, """
+            1 w 10 13 811 570 re S
+            1 w 24 27 m 807 27 l 807 563 l S
+            24 42 m 24 514 l S
+            180 529 m 180 563 l 419 563 l 419 529 l S
+            478 529 m 478 563 l 807 563 l S
+            .3 w 24 531 m 807 527 l S
+            """));
+        using var input = File.OpenRead(path);
+        var crop = Assert.IsType<PageCrop>(new PdfRenderer().FindPageCrop(input, 1, (4 - rotation / 90) & 3,
+            PageAlignment.Original, null, default, horizontal: true));
+
+        Assert.Equal(("А4", 297, 210), (crop.Format, crop.WidthMm, crop.HeightMm));
+        // The main frame is at y=66 from the top; the service boxes start at y=32.
+        var mainTop = (66 - crop.Bounds.Y * 595) / (crop.Bounds.Height * 595) * crop.HeightMm;
+        Assert.InRange(mainTop, 19.7, 20.3);
+        Assert.True(crop.RequiresReview);
+    }
+
+    [Theory]
     [InlineData(0, 0, false)]
     [InlineData(90, 3, false)]
     [InlineData(0, 0, true)]
