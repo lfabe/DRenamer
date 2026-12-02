@@ -42,7 +42,7 @@ public sealed partial class PrintWindow : Window
         Title = $"Печать — {System.IO.Path.GetFileName(source)}";
         FileLabel.Text = System.IO.Path.GetFileName(source);
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "DrawingRenamer.ico"));
-        AppWindow.Resize(new(1100, 850));
+        AppWindow.Resize(new(1100, 820));
         Closed += (_, _) =>
         {
             closed = true;
@@ -126,6 +126,8 @@ public sealed partial class PrintWindow : Window
     private async void ModeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ready) return;
+        AutoRotate.Visibility = Mode.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+        BookletRotate.Visibility = Mode.SelectedIndex == 3 ? Visibility.Visible : Visibility.Collapsed;
         SizeOptions.Visibility = Mode.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
         PosterOptions.Visibility = Mode.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         MultipleOptions.Visibility = Mode.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
@@ -165,7 +167,8 @@ public sealed partial class PrintWindow : Window
             if (!double.IsFinite(value) || value != Math.Truncate(value)) throw new ArgumentException("Введите целое количество строк и столбцов.");
             return checked((int)value);
         }
-        return new(Mode.SelectedIndex, Scale.SelectedIndex,
+        var scaleMode = Scale.SelectedIndex switch { 1 => 2, 2 => 1, var selected => selected };
+        return new(Mode.SelectedIndex, scaleMode,
             Mode.SelectedIndex == 1 ? PosterScale.Value / 100 : Scale.SelectedIndex == 3 ? CustomScale.Value / 100 : 1,
             Mode.SelectedIndex == 2 ? Whole(Columns.Value) : 2, Mode.SelectedIndex == 2 ? Whole(Rows.Value) : 2, Order.SelectedIndex == 1,
             Mode.SelectedIndex == 3 && BookletRotate.IsChecked == true ||
@@ -337,7 +340,7 @@ public sealed partial class PrintWindow : Window
     {
         if (!Print.IsEnabled || printer is null || Paper.SelectedItem is not WindowsPrinter.Paper paper) return;
         printing = true;
-        Settings.IsEnabled = PrinterSettings.IsEnabled = Previous.IsEnabled = Next.IsEnabled = Print.IsEnabled = false;
+        PageSetup.IsEnabled = Settings.IsEnabled = PrinterSettings.IsEnabled = Previous.IsEnabled = Next.IsEnabled = Print.IsEnabled = false;
         Cancel.Content = "Остановить";
         var useLandscape = landscape;
         var color = Color.IsChecked != true;
@@ -471,7 +474,7 @@ public sealed partial class PrintWindow : Window
             if (closed) jobPrinter.Dispose();
             else
             {
-                Settings.IsEnabled = PrinterSettings.IsEnabled = true;
+                PageSetup.IsEnabled = Settings.IsEnabled = PrinterSettings.IsEnabled = true;
                 Cancel.Content = "Отмена";
                 await RefreshAsync();
                 if (failure is not null) Fail(failure);

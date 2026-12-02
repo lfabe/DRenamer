@@ -5,14 +5,45 @@
         <Grid.Resources>
             <Style TargetType="TextBlock" x:Key="SectionTitle">
                 <Setter Property="FontWeight" Value="SemiBold"/>
-                <Setter Property="Margin" Value="0,0,0,8"/>
+                <Setter Property="Margin" Value="0,0,0,2"/>
+            </Style>
+            <Thickness x:Key="RadioButtonsTopHeaderMargin">0</Thickness>
+            <Style TargetType="RadioButton" x:Key="PrintModeButton">
+                <Setter Property="MinWidth" Value="112"/>
+                <Setter Property="MinHeight" Value="32"/>
+                <Setter Property="UseSystemFocusVisuals" Value="True"/>
+                <Setter Property="Template">
+                    <Setter.Value><ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="ModeBorder" Padding="12,6" CornerRadius="4" BorderThickness="1"
+                                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                Background="{ThemeResource ControlFillColorDefaultBrush}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal"/>
+                                    <VisualState x:Name="PointerOver"><VisualState.Setters><Setter Target="ModeBorder.BorderBrush" Value="{ThemeResource AccentFillColorDefaultBrush}"/></VisualState.Setters></VisualState>
+                                    <VisualState x:Name="Pressed"><VisualState.Setters><Setter Target="ModeBorder.BorderBrush" Value="{ThemeResource AccentFillColorSecondaryBrush}"/></VisualState.Setters></VisualState>
+                                    <VisualState x:Name="Disabled"><VisualState.Setters><Setter Target="ModeBorder.Opacity" Value=".4"/></VisualState.Setters></VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup x:Name="CheckStates">
+                                    <VisualState x:Name="Unchecked"/>
+                                    <VisualState x:Name="Checked"><VisualState.Setters>
+                                        <Setter Target="ModeBorder.Background" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+                                        <Setter Target="ModeText.Foreground" Value="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
+                                    </VisualState.Setters></VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <ContentPresenter x:Name="ModeText" Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate></Setter.Value>
+                </Setter>
             </Style>
         </Grid.Resources>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <ContentControl HorizontalContentAlignment="Stretch" x:Name="PrinterSettings" Padding="20,16" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
-            <StackPanel Spacing="12">
+        <ContentControl HorizontalContentAlignment="Stretch" x:Name="PrinterSettings" Padding="16,12" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Spacing="8">
                 <Grid ColumnSpacing="10">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="310"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <TextBlock Text="Принтер" VerticalAlignment="Center"/>
                     <ComboBox Grid.Column="1" x:Name="Printers" HorizontalAlignment="Stretch" SelectionChanged="PrinterChanged" AutomationProperties.Name="Принтер"/>
                     <Button Grid.Column="2" x:Name="Properties" Content="Свойства" Click="PrinterProperties"/>
@@ -27,103 +58,145 @@
                             <TextBlock Text="Параметры PostScript и управления цветом доступны в свойствах драйвера принтера." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                         </StackPanel></Flyout></Button.Flyout>
                     </Button>
+                    <TextBlock Grid.Column="4" x:Name="FileLabel" TextTrimming="CharacterEllipsis" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                 </Grid>
                 <Grid ColumnSpacing="16">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="130"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="90"/><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <TextBlock Text="Копии" VerticalAlignment="Center"/>
                     <NumberBox Grid.Column="1" x:Name="Copies" Value="1" Minimum="1" Maximum="999" SpinButtonPlacementMode="Compact" ValueChanged="CopiesChanged" AutomationProperties.Name="Количество копий"/>
-                    <CheckBox Grid.Column="2" x:Name="Color" Content="В градациях серого" IsChecked="False" Checked="ColorChanged" Unchecked="ColorChanged"/>
-                    <TextBlock Grid.Column="3" x:Name="FileLabel" TextTrimming="CharacterEllipsis" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <CheckBox Grid.Column="3" x:Name="Color" Content="В градациях серого" IsChecked="False" Checked="ColorChanged" Unchecked="ColorChanged"/>
                 </Grid>
             </StackPanel>
         </ContentControl>
-        <Grid Grid.Row="1" Margin="20,16" ColumnSpacing="16">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="310"/></Grid.ColumnDefinitions>
+        <Grid Grid.Row="1" Margin="16,12" ColumnSpacing="12">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="300"/></Grid.ColumnDefinitions>
             <ScrollViewer x:Name="Settings" VerticalScrollBarVisibility="Auto">
-                <StackPanel Spacing="12" Margin="0,0,8,0">
-                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="14">
+                <StackPanel Spacing="8" Margin="0,0,4,0">
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="12">
                         <StackPanel Spacing="8">
                             <TextBlock Text="Страницы для печати" Style="{StaticResource SectionTitle}"/>
-                            <RadioButtons x:Name="PageMode" MaxColumns="3" SelectedIndex="0" SelectionChanged="PageModeChanged">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="150"/></Grid.ColumnDefinitions>
+                            <RadioButtons AutomationProperties.Name="Страницы для печати" x:Name="PageMode" MaxColumns="3" SelectedIndex="0" SelectionChanged="PageModeChanged">
                                 <RadioButton Content="Все"/><RadioButton Content="Текущая"/><RadioButton Content="Страницы"/>
                             </RadioButtons>
-                            <TextBox x:Name="Range" PlaceholderText="Например, 1-3, 5" TextChanged="RangeChanged" IsEnabled="False" AutomationProperties.Name="Диапазон страниц"/>
-                            <Expander Header="Дополнительные параметры" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                <StackPanel Spacing="10">
-                                    <CheckBox x:Name="Collate" Content="Разобрать по копиям" IsChecked="True"/>
-                                    <ComboBox x:Name="Subset" Header="Печатать" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged">
-                                        <ComboBoxItem Content="Все выбранные страницы"/><ComboBoxItem Content="Только нечётные"/><ComboBoxItem Content="Только чётные"/>
-                                    </ComboBox>
-                                    <CheckBox x:Name="Reverse" Content="В обратном порядке" Checked="ColorChanged" Unchecked="ColorChanged"/>
-                                    <ComboBox x:Name="Sides" Header="Стороны" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged">
-                                        <ComboBoxItem Content="Односторонняя печать"/><ComboBoxItem Content="Двусторонняя · длинный край"/><ComboBoxItem Content="Двусторонняя · короткий край"/>
-                                    </ComboBox>
+                            <TextBox Grid.Column="1" VerticalAlignment="Center" x:Name="Range" PlaceholderText="Например, 1-3, 5" TextChanged="RangeChanged" IsEnabled="False" AutomationProperties.Name="Диапазон страниц"/>
+                            </Grid>
+                            <Expander MinHeight="32" Padding="8" Header="Дополнительные параметры" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                <StackPanel Spacing="6">
+                                    <StackPanel Orientation="Horizontal" Spacing="20">
+                                        <CheckBox x:Name="Collate" Content="Разобрать по копиям" IsChecked="True"/>
+                                        <CheckBox x:Name="Reverse" Content="В обратном порядке" Checked="ColorChanged" Unchecked="ColorChanged"/>
+                                    </StackPanel>
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Чётные / нечётные" VerticalAlignment="Center"/>
+                                        <ComboBox Grid.Column="1" x:Name="Subset" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged" AutomationProperties.Name="Чётные или нечётные страницы">
+                                            <ComboBoxItem Content="Все страницы"/><ComboBoxItem Content="Только нечётные"/><ComboBoxItem Content="Только чётные"/>
+                                        </ComboBox>
+                                    </Grid>
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Стороны" VerticalAlignment="Center"/>
+                                        <ComboBox Grid.Column="1" x:Name="Sides" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged" AutomationProperties.Name="Стороны печати">
+                                            <ComboBoxItem Content="Односторонняя печать"/><ComboBoxItem Content="Двусторонняя · длинный край"/><ComboBoxItem Content="Двусторонняя · короткий край"/>
+                                        </ComboBox>
+                                    </Grid>
                                 </StackPanel>
                             </Expander>
                         </StackPanel>
                     </Border>
-                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="14">
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="12">
                         <StackPanel Spacing="8">
                             <TextBlock Text="Размер и обработка страницы" Style="{StaticResource SectionTitle}"/>
-                            <RadioButtons x:Name="Mode" MaxColumns="4" SelectedIndex="0" SelectionChanged="ModeChanged">
-                                <RadioButton Content="Размер"/><RadioButton Content="Постер"/><RadioButton Content="Несколько"/><RadioButton Content="Брошюра"/>
+                            <RadioButtons AutomationProperties.Name="Режим печати" x:Name="Mode" MaxColumns="4" SelectedIndex="0" SelectionChanged="ModeChanged">
+                                <RadioButton Content="Размер" Style="{StaticResource PrintModeButton}"/><RadioButton Content="Постер" Style="{StaticResource PrintModeButton}"/><RadioButton Content="Несколько" Style="{StaticResource PrintModeButton}"/><RadioButton Content="Брошюра" Style="{StaticResource PrintModeButton}"/>
                             </RadioButtons>
                             <StackPanel x:Name="SizeOptions" Spacing="8">
-                            <RadioButtons x:Name="Scale" SelectedIndex="2" SelectionChanged="OptionsChanged" MaxColumns="2">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+                            <RadioButtons AutomationProperties.Name="Масштаб печати" x:Name="Scale" SelectedIndex="1" SelectionChanged="OptionsChanged" MaxColumns="2">
                                 <RadioButton Content="Подогнать"/>
-                                <RadioButton Content="Реальный размер"/>
                                 <RadioButton Content="Уменьшить большие страницы"/>
-                                <RadioButton Content="Пользовательский масштаб"/>
+                                <RadioButton Content="Реальный размер"/>
+                                <RadioButton Content="Пользовательский масштаб, %"/>
                             </RadioButtons>
-                            <NumberBox x:Name="CustomScale" Header="Масштаб, %" Value="100" Minimum="10" Maximum="400" SpinButtonPlacementMode="Compact" IsEnabled="False" ValueChanged="CustomScaleChanged"/>
+                            <NumberBox Grid.Column="1" VerticalAlignment="Bottom" Margin="0,0,0,0" x:Name="CustomScale" AutomationProperties.Name="Пользовательский масштаб, %" Value="100" Minimum="10" Maximum="400" SpinButtonPlacementMode="Compact" IsEnabled="False" ValueChanged="CustomScaleChanged"/>
+                            </Grid>
                             </StackPanel>
                             <StackPanel x:Name="PosterOptions" Visibility="Collapsed" Spacing="8">
                                 <Grid ColumnSpacing="12">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <NumberBox x:Name="PosterScale" Header="Масштаб сегмента, %" Value="100" Minimum="10" Maximum="1000" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
-                                <NumberBox Grid.Column="1" x:Name="Overlap" Header="Нахлёст, мм" Value="5" Minimum="0" Maximum="100" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="100"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Масштаб, %" VerticalAlignment="Center"/>
+                                <NumberBox Grid.Column="1" x:Name="PosterScale" AutomationProperties.Name="Масштаб сегмента, %" Value="100" Minimum="10" Maximum="1000" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
+                                <TextBlock Grid.Column="2" Text="Нахлёст, мм" VerticalAlignment="Center"/>
+                                <NumberBox Grid.Column="3" x:Name="Overlap" AutomationProperties.Name="Нахлёст, мм" Value="5" Minimum="0" Maximum="100" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
                                 </Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="36">
                                 <CheckBox x:Name="CutMarks" Content="Метки вырезки" Checked="ColorChanged" Unchecked="ColorChanged"/>
                                 <CheckBox x:Name="Labels" Content="Подписи фрагментов" Checked="ColorChanged" Unchecked="ColorChanged"/>
+                                </StackPanel>
                                 <CheckBox x:Name="LargeOnly" Content="Разбивать только большие страницы" Checked="ColorChanged" Unchecked="ColorChanged"/>
                             </StackPanel>
                             <StackPanel x:Name="MultipleOptions" Visibility="Collapsed" Spacing="8">
                                 <Grid ColumnSpacing="12">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <NumberBox x:Name="Columns" Header="Столбцов на листе" Value="2" Minimum="1" Maximum="10" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
-                                <NumberBox Grid.Column="1" x:Name="Rows" Header="Строк на листе" Value="2" Minimum="1" Maximum="10" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="100"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Страниц на листе" VerticalAlignment="Center"/>
+                                <NumberBox Grid.Column="1" x:Name="Columns" AutomationProperties.Name="Столбцов на листе" Value="2" Minimum="1" Maximum="10" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
+                                <TextBlock Grid.Column="2" Text="×" VerticalAlignment="Center"/>
+                                <NumberBox Grid.Column="3" x:Name="Rows" AutomationProperties.Name="Строк на листе" Value="2" Minimum="1" Maximum="10" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
                                 </Grid>
-                                <ComboBox x:Name="Order" Header="Порядок страниц" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged">
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Порядок страниц" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Column="1" x:Name="Order" AutomationProperties.Name="Порядок страниц" SelectedIndex="0" HorizontalAlignment="Left" Width="280" SelectionChanged="OptionsChanged">
                                     <ComboBoxItem Content="По горизонтали"/><ComboBoxItem Content="По вертикали"/>
                                 </ComboBox>
+                                </Grid>
                                 <CheckBox x:Name="PageBorders" Content="Печатать рамку страницы" Checked="ColorChanged" Unchecked="ColorChanged"/>
-                                <CheckBox x:Name="AutoRotate" Content="Автоматически поворачивать страницы" IsChecked="True" Checked="ColorChanged" Unchecked="ColorChanged"/>
                             </StackPanel>
                             <StackPanel x:Name="BookletOptions" Visibility="Collapsed" Spacing="8">
-                                <ComboBox x:Name="BookletSide" Header="Диапазон брошюры" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged">
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Диапазон брошюры" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Column="1" x:Name="BookletSide" AutomationProperties.Name="Диапазон брошюры" SelectedIndex="0" HorizontalAlignment="Left" Width="280" SelectionChanged="OptionsChanged">
                                     <ComboBoxItem Content="Обе стороны"/><ComboBoxItem Content="Только лицевые"/><ComboBoxItem Content="Только оборотные"/>
                                 </ComboBox>
-                                <Grid ColumnSpacing="12">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                    <NumberBox x:Name="BookletFrom" Header="Листы с" Value="1" Minimum="1" Maximum="2500" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
-                                    <NumberBox Grid.Column="1" x:Name="BookletTo" Header="По" PlaceholderText="До последнего" Minimum="1" Maximum="2500" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
                                 </Grid>
-                                <ComboBox x:Name="Binding" Header="Корешок" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged">
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="100"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Листы с" VerticalAlignment="Center"/>
+                                    <NumberBox Grid.Column="1" x:Name="BookletFrom" AutomationProperties.Name="Листы с" Value="1" Minimum="1" Maximum="2500" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
+                                    <TextBlock Grid.Column="2" Text="по" VerticalAlignment="Center"/>
+                                    <NumberBox Grid.Column="3" x:Name="BookletTo" AutomationProperties.Name="Листы по" PlaceholderText="До последнего" Minimum="1" Maximum="2500" ValueChanged="CustomScaleChanged" SpinButtonPlacementMode="Compact"/>
+                                </Grid>
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="Корешок" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Column="1" x:Name="Binding" AutomationProperties.Name="Корешок" SelectedIndex="0" HorizontalAlignment="Left" Width="180" SelectionChanged="OptionsChanged">
                                     <ComboBoxItem Content="Слева"/><ComboBoxItem Content="Справа"/>
                                 </ComboBox>
-                                <CheckBox x:Name="BookletRotate" Content="Автоматически поворачивать страницы" Checked="ColorChanged" Unchecked="ColorChanged"/>
-                                <TextBlock Text="Для ручного дуплекса напечатайте лицевые стороны, переверните стопку и выберите оборотные." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
                             </StackPanel>
-                            <ComboBox x:Name="Paper" Header="Бумага" DisplayMemberPath="Name" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged"/>
-                            <TextBlock Text="Ориентация" Margin="0,8,0,0" Style="{StaticResource SectionTitle}"/>
-                            <RadioButtons x:Name="Orientation" MaxColumns="3" SelectedIndex="0" SelectionChanged="OptionsChanged">
-                                <RadioButton Content="Авто"/><RadioButton Content="Книжная"/><RadioButton Content="Альбомная"/>
-                            </RadioButtons>
                         </StackPanel>
                     </Border>
-                    <ComboBox x:Name="Annotations" Header="Комментарии и формы" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged">
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="12">
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="Ориентация" Style="{StaticResource SectionTitle}"/>
+                            <RadioButtons AutomationProperties.Name="Ориентация печати" x:Name="Orientation" MaxColumns="3" SelectedIndex="0" SelectionChanged="OptionsChanged">
+                                <RadioButton Content="Авто"/><RadioButton Content="Книжная"/><RadioButton Content="Альбомная"/>
+                            </RadioButtons>
+                            <CheckBox x:Name="AutoRotate" Content="Автоматически поворачивать страницы на каждом листе" IsChecked="True" Visibility="Collapsed" Checked="ColorChanged" Unchecked="ColorChanged"/>
+                            <CheckBox x:Name="BookletRotate" Content="Автоматически поворачивать страницы на каждом листе" Visibility="Collapsed" Checked="ColorChanged" Unchecked="ColorChanged"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="6" Padding="12">
+                    <StackPanel Spacing="6">
+                    <TextBlock Text="Комментарии и формы" Style="{StaticResource SectionTitle}"/>
+                    <ComboBox x:Name="Annotations" AutomationProperties.Name="Комментарии и формы" SelectedIndex="0" HorizontalAlignment="Left" Width="280" SelectionChanged="OptionsChanged">
                         <ComboBoxItem Content="Документ и пометки"/><ComboBoxItem Content="Только документ"/>
                     </ComboBox>
+                    </StackPanel></Border>
                 </StackPanel>
             </ScrollViewer>
             <Grid Grid.Column="1" RowSpacing="10">
@@ -152,13 +225,16 @@
                 <TextBlock Grid.Row="3" x:Name="PageLabel" HorizontalAlignment="Center"/>
             </Grid>
         </Grid>
-        <Grid Grid.Row="2" Padding="20,12" ColumnSpacing="16" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel Spacing="4" VerticalAlignment="Center">
+        <Grid Grid.Row="2" Padding="16,12" ColumnSpacing="16" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Button x:Name="PageSetup" Content="Параметры страницы…" VerticalAlignment="Center">
+                <Button.Flyout><Flyout><ComboBox x:Name="Paper" Header="Размер бумаги" Width="280" DisplayMemberPath="Name" SelectionChanged="OptionsChanged"/></Flyout></Button.Flyout>
+            </Button>
+            <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center">
                 <TextBlock x:Name="Summary" TextWrapping="Wrap"/>
                 <TextBlock x:Name="Message" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
             </StackPanel>
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                 <Button x:Name="Print" Content="Печать" Click="StartPrint" Style="{StaticResource AccentButtonStyle}" IsEnabled="False"/>
                 <Button x:Name="Cancel" Content="Отмена" Click="CancelPrint"/>
             </StackPanel>
