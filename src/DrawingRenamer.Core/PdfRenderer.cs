@@ -128,10 +128,10 @@ public sealed class PdfRenderer
     public Raster Render(string path, int number, Area crop, int maxEdge, CancellationToken token) =>
         Render(path, number, crop, maxEdge, token, 0);
 
-    public Raster RenderPrintPreview(Stream input, int number, int maxEdge, CancellationToken token)
+    public Raster RenderPrintPreview(Stream input, int number, int maxEdge, CancellationToken token, int turn = 0, bool annotations = true)
     {
         if (number < 1 || maxEdge is < 32 or > 4096) throw new ArgumentOutOfRangeException(nameof(number));
-        return WithDocument(input, doc => RenderPage(doc, number, Area.Full, maxEdge, token, 0, 0x801), token);
+        return WithDocument(input, doc => RenderPage(doc, number, Area.Full, maxEdge, token, turn, 0x800 | (annotations ? 1 : 0)), token);
     }
 
     public void ValidatePrinting(Stream input, CancellationToken token) => WithDocument(input, doc =>
@@ -517,7 +517,7 @@ public sealed class PdfRenderer
     }
 
     public void PrintPage(Stream input, int number, IntPtr dc, int x, int y, int width, int height,
-        CancellationToken token)
+        CancellationToken token, int turn = 0, bool annotations = true, int rasterDpi = 0)
     {
         WithDocument(input, document =>
         {
@@ -527,7 +527,24 @@ public sealed class PdfRenderer
                 throw new ArgumentOutOfRangeException(nameof(number));
             var sheet = Native.FPDF_LoadPage(document, number - 1);
             if (sheet == IntPtr.Zero) throw new InvalidDataException("Не удалось открыть лист для печати.");
-            try { Native.FPDF_RenderPage(dc, sheet, x, y, width, height, 0, 0x801); }
+            try
+            {
+                var flags = 0x800 | (annotations ? 1 : 0);
+                if (rasterDpi == 0) Native.FPDF_RenderPage(dc, sheet, x, y, width, height, turn, flags);
+                else
+                {
+                    if (rasterDpi is not (150 or 300 or 600)) throw new ArgumentOutOfRangeException(nameof(rasterDpi));
+                    var pw = Native.FPDF_GetPageWidthF(sheet);
+                    var ph = Native.FPDF_GetPageHeightF(sheet);
+                    var edge = (int)Math.Ceiling(Math.Max(pw, ph) * rasterDpi / 72);
+                    if (pw * ph * rasterDpi * rasterDpi / (72d * 72) > 80000000)
+                        throw new InvalidDataException("Слишком большой лист для выбранного DPI. Уменьшите разрешение.");
+                    var raster = RenderPage(document, number, Area.Full, edge, token, turn, flags);
+                    var info = new Native.BitmapInfo(40, raster.Width, -raster.Height, 1, 32, 0, 0, 0, 0, 0, 0);
+                    if (Native.StretchDIBits(dc, x, y, width, height, 0, 0, raster.Width, raster.Height,
+                        raster.Pixels, ref info, 0, 0x00cc0020) <= 0) throw new IOException("Не удалось передать изображение принтеру.");
+                }
+            }
             finally { Native.FPDF_ClosePage(sheet); }
             token.ThrowIfCancellationRequested();
             return true;
@@ -536,6 +553,11 @@ public sealed class PdfRenderer
 
     private static class Native
     {
+        [StructLayout(LayoutKind.Sequential)]
+        internal record struct BitmapInfo(uint Size, int Width, int Height, ushort Planes, ushort Bits,
+            uint Compression, uint ImageSize, int XResolution, int YResolution, uint Colors, uint Important);
+        [DllImport("gdi32.dll")] internal static extern int StretchDIBits(IntPtr dc, int x, int y, int w, int h,
+            int sx, int sy, int sw, int sh, byte[] bits, ref BitmapInfo info, uint usage, uint operation);
         private const string Dll = "pdfium";
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate int ReadBlock(IntPtr state, uint position, IntPtr buffer, uint size);

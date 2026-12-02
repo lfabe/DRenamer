@@ -33,8 +33,10 @@ public sealed class PrintOptionsTests
         }
     }
 
-    [Fact]
-    public void PdfPageRendersToAnEnhancedMetafileWithoutSendingAPrintJob()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(150)]
+    public void PdfPageRendersToAnEnhancedMetafileWithoutSendingAPrintJob(int rasterDpi)
     {
         var dc = CreateEnhMetaFile(IntPtr.Zero, null, IntPtr.Zero, null);
         Assert.NotEqual(IntPtr.Zero, dc);
@@ -42,7 +44,7 @@ public sealed class PrintOptionsTests
         try
         {
             using var input = File.OpenRead("scan-form1.pdf");
-            new PdfRenderer().PrintPage(input, 1, dc, 0, 0, 800, 1100, default);
+            new PdfRenderer().PrintPage(input, 1, dc, 0, 0, 800, 1100, default, rasterDpi: rasterDpi);
         }
         finally { metafile = CloseEnhMetaFile(dc); }
         try { Assert.True(GetEnhMetaFileBits(metafile, 0, IntPtr.Zero) > 100); }

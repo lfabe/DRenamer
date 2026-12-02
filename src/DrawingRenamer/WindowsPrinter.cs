@@ -12,6 +12,9 @@ internal sealed class WindowsPrinter : IDisposable
     internal bool Duplex { get; }
     internal bool Color { get; }
     internal short DefaultPaper => Marshal.ReadInt16(mode, 78);
+    internal bool Landscape => Marshal.ReadInt16(mode, 76) == 2;
+    internal bool UseColor => Marshal.ReadInt16(mode, 92) == 2;
+    internal int Sides => Math.Max(0, Marshal.ReadInt16(mode, 94) - 1);
     private IntPtr printer;
     private IntPtr mode;
 
@@ -95,6 +98,22 @@ internal sealed class WindowsPrinter : IDisposable
         return dc != IntPtr.Zero ? dc : throw new Win32Exception();
     }
 
+    internal bool ShowProperties(IntPtr owner)
+    {
+        var size = Native.DocumentProperties(owner, printer, Name, IntPtr.Zero, IntPtr.Zero, 0);
+        if (size <= 0) throw new InvalidOperationException("Свойства принтера недоступны.");
+        var copy = Marshal.AllocHGlobal(size);
+        try
+        {
+            if (Native.DocumentProperties(owner, printer, Name, copy, mode, 14) != 1) return false;
+            var bytes = new byte[size];
+            Marshal.Copy(copy, bytes, 0, size);
+            Marshal.Copy(bytes, 0, mode, size);
+            return true;
+        }
+        finally { Marshal.FreeHGlobal(copy); }
+    }
+
     public void Dispose()
     {
         if (mode != IntPtr.Zero) { Marshal.FreeHGlobal(mode); mode = IntPtr.Zero; }
@@ -130,5 +149,16 @@ internal sealed class WindowsPrinter : IDisposable
         [DllImport("gdi32.dll")] internal static extern int EndPage(IntPtr dc);
         [DllImport("gdi32.dll")] internal static extern int EndDoc(IntPtr dc);
         [DllImport("gdi32.dll")] internal static extern int AbortDoc(IntPtr dc);
+        [DllImport("gdi32.dll")] internal static extern int SaveDC(IntPtr dc);
+        [DllImport("gdi32.dll")] internal static extern bool RestoreDC(IntPtr dc, int state);
+        [DllImport("gdi32.dll")] internal static extern int IntersectClipRect(IntPtr dc, int left, int top, int right, int bottom);
+        [DllImport("gdi32.dll")] internal static extern bool MoveToEx(IntPtr dc, int x, int y, IntPtr previous);
+        [DllImport("gdi32.dll")] internal static extern bool LineTo(IntPtr dc, int x, int y);
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] internal static extern bool TextOut(IntPtr dc, int x, int y, string text, int length);
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr CreateFont(int height, int width, int escapement,
+            int orientation, int weight, uint italic, uint underline, uint strikeout, uint charset, uint precision,
+            uint clip, uint quality, uint pitch, string face);
+        [DllImport("gdi32.dll")] internal static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+        [DllImport("gdi32.dll")] internal static extern bool DeleteObject(IntPtr obj);
     }
 }

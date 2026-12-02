@@ -579,7 +579,7 @@ public sealed partial class MainWindow : Window
     private void PrintPdf(object sender, RoutedEventArgs e)
     {
         if (!CanChangeDocuments || printWindow is not null || Documents.SelectedItem is not DocumentRow { IsFile: true } row) return;
-        var window = new PrintWindow(row.Source, Root.RequestedTheme);
+        var window = new PrintWindow(row.Source, Root.RequestedTheme, page);
         printWindow = window;
         window.Closed += (_, _) =>
         {
