@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using Microsoft.UI;
@@ -26,6 +26,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? preview;
     private CancellationTokenSource? cropSearch;
     private DocumentRow? current;
+    private Window? printWindow;
     private int page = 1;
     private int pageCount;
     private (int Width, int Height) sheetSize;
@@ -70,7 +71,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         foreach (var button in new ButtonBase[]
         {
-            AddFilesButton, AddFolderButton, RecursiveCheckBox, RefreshButton, AnalyzeButton, ConfirmButton,
+            OpenPdfButton, PrintPdfButton, AddFilesButton, AddFolderButton, RecursiveCheckBox, RefreshButton, AnalyzeButton, ConfirmButton,
             CancelButton, UndoButton, RenameButton, AllFilesCheckBox, PreviousButton, NextButton,
             ZoomOutButton, ZoomInButton, RotateLeftButton, RotateRightButton, FitPageButton, FitStampButton,
             DeskewButton, CropButton, StartManualRegionsButton, ToggleRegionsButton, MarkDesignationButton,
@@ -119,6 +120,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closing = true;
+            printWindow?.Close();
             scannerTimer.Stop();
             analysisTimer.Stop();
             preview?.Cancel();
@@ -175,6 +177,9 @@ public sealed partial class MainWindow : Window
     private void UpdateCommands()
     {
         var available = CanChangeDocuments;
+        var selectedFile = Documents.SelectedItem is DocumentRow { IsFile: true };
+        OpenPdfButton.IsEnabled = available && selectedFile;
+        PrintPdfButton.IsEnabled = available && selectedFile && printWindow is null;
         AddFilesButton.IsEnabled = available;
         AddFolderButton.IsEnabled = available;
         RecursiveCheckBox.IsEnabled = available;
@@ -540,6 +545,49 @@ public sealed partial class MainWindow : Window
     {
         if (CanChangeDocuments && sender is MenuFlyoutItem { Tag: DocumentRow row })
             await ViewModel.AnalyzeDocumentAsync(row);
+    }
+
+    private async void OpenPdf(object sender, RoutedEventArgs e) => await OpenPdfAsync(
+        sender is MenuFlyoutItem { Tag: DocumentRow row } ? row : Documents.SelectedItem as DocumentRow);
+
+    private async void OpenPdfByDoubleTap(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: DocumentRow { IsFile: true } row } || !CanChangeDocuments) return;
+        for (var element = e.OriginalSource as DependencyObject; element is not null && !ReferenceEquals(element, sender);
+            element = VisualTreeHelper.GetParent(element))
+            if (element is ButtonBase) return;
+        e.Handled = true;
+        await OpenPdfAsync(row);
+    }
+
+    private async Task OpenPdfAsync(DocumentRow? row)
+    {
+        if (!CanChangeDocuments || row is not { IsFile: true }) return;
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(row.Source);
+            if (!await Windows.System.Launcher.LaunchFileAsync(file))
+                ViewModel.Message = "Не удалось открыть PDF. Проверьте программу для PDF по умолчанию в Windows.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.COMException)
+        {
+            App.Log.Error("OpenPdf", $"Cannot open. Source={row.Source}", ex);
+            ViewModel.Message = $"Не удалось открыть PDF. {ex.Message}";
+        }
+    }
+
+    private void PrintPdf(object sender, RoutedEventArgs e)
+    {
+        if (!CanChangeDocuments || printWindow is not null || Documents.SelectedItem is not DocumentRow { IsFile: true } row) return;
+        var window = new PrintWindow(row.Source, Root.RequestedTheme, page);
+        printWindow = window;
+        window.Closed += (_, _) =>
+        {
+            printWindow = null;
+            if (!closing) UpdateCommands();
+        };
+        UpdateCommands();
+        window.Activate();
     }
 
     private async void SplitFromMenu(object sender, RoutedEventArgs e)

@@ -116,7 +116,7 @@ public sealed class PdfRenderer
     public int CountPages(Stream input, CancellationToken token) =>
         WithDocument(input, Native.FPDF_GetPageCount, token);
 
-    internal (double Width, double Height) PageSize(Stream input, int number, CancellationToken token) =>
+    public (double Width, double Height) PageSize(Stream input, int number, CancellationToken token) =>
         WithDocument<(double, double)>(input, document =>
         {
             var page = Native.FPDF_LoadPage(document, number - 1);
@@ -127,6 +127,23 @@ public sealed class PdfRenderer
 
     public Raster Render(string path, int number, Area crop, int maxEdge, CancellationToken token) =>
         Render(path, number, crop, maxEdge, token, 0);
+
+    public Raster RenderPrintPreview(Stream input, int number, int maxEdge, CancellationToken token, int turn = 0, bool annotations = true)
+    {
+        if (number < 1 || maxEdge is < 32 or > 4096) throw new ArgumentOutOfRangeException(nameof(number));
+        return WithDocument(input, doc =>
+        {
+            PreparePrintPage(doc, number, annotations);
+            return RenderPage(doc, number, Area.Full, maxEdge, token, turn, 0x800 | (annotations ? 1 : 0));
+        }, token);
+    }
+
+    public void ValidatePrinting(Stream input, CancellationToken token) => WithDocument(input, doc =>
+    {
+        if ((Native.FPDF_GetDocPermissions(doc) & 4) == 0)
+            throw new InvalidDataException("Защита PDF запрещает печать.");
+        return true;
+    }, token);
 
     internal Raster Render(string path, int number, Area crop, int maxEdge, CancellationToken token, int turn,
         PageAlignment? alignment = null)
@@ -467,7 +484,7 @@ public sealed class PdfRenderer
     }
 
     private static Raster RenderPage(IntPtr document, int number, Area crop, int maxEdge,
-        CancellationToken token, int turn)
+        CancellationToken token, int turn, int flags = 0)
     {
         var page = Native.FPDF_LoadPage(document, number - 1);
         if (page == IntPtr.Zero) throw new InvalidDataException("Не удалось открыть страницу PDF.");
@@ -489,7 +506,7 @@ public sealed class PdfRenderer
                 Native.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
                 Native.FPDF_RenderPageBitmap(bitmap, page, -(int)Math.Round(crop.X * pageWidth * scale),
                     -(int)Math.Round(crop.Y * pageHeight * scale), (int)Math.Ceiling(pageWidth * scale),
-                    (int)Math.Ceiling(pageHeight * scale), turn, 0);
+                    (int)Math.Ceiling(pageHeight * scale), turn, flags);
                 token.ThrowIfCancellationRequested();
                 var stride = Native.FPDFBitmap_GetStride(bitmap);
                 var buffer = Native.FPDFBitmap_GetBuffer(bitmap);
@@ -503,8 +520,90 @@ public sealed class PdfRenderer
         finally { Native.FPDF_ClosePage(page); }
     }
 
+    private static void PreparePrintPage(IntPtr document, int number, bool annotations)
+    {
+        var page = Native.FPDF_LoadPage(document, number - 1);
+        if (page == IntPtr.Zero) throw new InvalidDataException("Не удалось открыть лист для печати.");
+        try
+        {
+            var widgets = false;
+            var comments = false;
+            for (var index = Native.FPDFPage_GetAnnotCount(page) - 1; index >= 0; index--)
+            {
+                var annot = Native.FPDFPage_GetAnnot(page, index);
+                if (annot == IntPtr.Zero) throw new InvalidDataException("Не удалось прочитать пометки PDF.");
+                bool widget;
+                try { widget = Native.FPDFAnnot_GetSubtype(annot) == 20; } // FPDF_ANNOT_WIDGET
+                finally { Native.FPDFPage_CloseAnnot(annot); }
+                widgets |= widget;
+                comments |= !widget;
+                if (!annotations && !widget && Native.FPDFPage_RemoveAnnot(page, index) == 0)
+                    throw new InvalidDataException("Не удалось исключить пометки PDF из печати.");
+            }
+            if (!widgets) return;
+            if (annotations && comments)
+            {
+                // Normal rendering generates missing note appearances; flattening alone would omit them.
+                var bitmap = Native.FPDFBitmap_Create(1, 1, 0);
+                if (bitmap == IntPtr.Zero) throw new InvalidDataException("Не удалось подготовить пометки PDF.");
+                try { Native.FPDF_RenderPageBitmap(bitmap, page, 0, 0, 1, 1, 0, 0x801); }
+                finally { Native.FPDFBitmap_Destroy(bitmap); }
+            }
+            // Flattening requires page bounds on the page itself, even when inherited from /Pages.
+            if (Native.FPDF_GetPageBoundingBox(page, out var box) == 0)
+                throw new InvalidDataException("Не удалось определить границы листа для печати.");
+            Native.FPDFPage_SetMediaBox(page, box.Left, box.Bottom, box.Right, box.Top);
+            Native.FPDFPage_SetCropBox(page, box.Left, box.Bottom, box.Right, box.Top);
+            // FPDF_ANNOT skips form widgets; flatten saved printable appearances in this in-memory copy only.
+            if (Native.FPDFPage_Flatten(page, 1) == 0) // FLAT_PRINT / FLATTEN_FAIL
+                throw new InvalidDataException("Не удалось подготовить поля PDF к печати.");
+        }
+        finally { Native.FPDF_ClosePage(page); }
+    }
+
+    public void PrintPage(Stream input, int number, IntPtr dc, int x, int y, int width, int height,
+        CancellationToken token, int turn = 0, bool annotations = true, int rasterDpi = 0)
+    {
+        WithDocument(input, document =>
+        {
+            if ((Native.FPDF_GetDocPermissions(document) & 4) == 0)
+                throw new InvalidDataException("Защита PDF запрещает печать.");
+            if (number < 1 || number > Native.FPDF_GetPageCount(document) || width <= 0 || height <= 0 || dc == IntPtr.Zero)
+                throw new ArgumentOutOfRangeException(nameof(number));
+            PreparePrintPage(document, number, annotations);
+            var sheet = Native.FPDF_LoadPage(document, number - 1);
+            if (sheet == IntPtr.Zero) throw new InvalidDataException("Не удалось открыть лист для печати.");
+            try
+            {
+                var flags = 0x800 | (annotations ? 1 : 0);
+                if (rasterDpi == 0) Native.FPDF_RenderPage(dc, sheet, x, y, width, height, turn, flags);
+                else
+                {
+                    if (rasterDpi is not (150 or 300 or 600)) throw new ArgumentOutOfRangeException(nameof(rasterDpi));
+                    var pw = Native.FPDF_GetPageWidthF(sheet);
+                    var ph = Native.FPDF_GetPageHeightF(sheet);
+                    var edge = (int)Math.Ceiling(Math.Max(pw, ph) * rasterDpi / 72);
+                    if (pw * ph * rasterDpi * rasterDpi / (72d * 72) > 80000000)
+                        throw new InvalidDataException("Слишком большой лист для выбранного DPI. Уменьшите разрешение.");
+                    var raster = RenderPage(document, number, Area.Full, edge, token, turn, flags);
+                    var info = new Native.BitmapInfo(40, raster.Width, -raster.Height, 1, 32, 0, 0, 0, 0, 0, 0);
+                    if (Native.StretchDIBits(dc, x, y, width, height, 0, 0, raster.Width, raster.Height,
+                        raster.Pixels, ref info, 0, 0x00cc0020) <= 0) throw new IOException("Не удалось передать изображение принтеру.");
+                }
+            }
+            finally { Native.FPDF_ClosePage(sheet); }
+            token.ThrowIfCancellationRequested();
+            return true;
+        }, token);
+    }
+
     private static class Native
     {
+        [StructLayout(LayoutKind.Sequential)]
+        internal record struct BitmapInfo(uint Size, int Width, int Height, ushort Planes, ushort Bits,
+            uint Compression, uint ImageSize, int XResolution, int YResolution, uint Colors, uint Important);
+        [DllImport("gdi32.dll")] internal static extern int StretchDIBits(IntPtr dc, int x, int y, int w, int h,
+            int sx, int sy, int sw, int sh, byte[] bits, ref BitmapInfo info, uint usage, uint operation);
         private const string Dll = "pdfium";
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         public delegate int ReadBlock(IntPtr state, uint position, IntPtr buffer, uint size);
@@ -520,6 +619,8 @@ public sealed class PdfRenderer
         public readonly record struct Matrix(float A, float B, float C, float D, float E, float F);
         [DllImport(Dll)] public static extern void FPDF_InitLibrary();
         [DllImport(Dll)] public static extern void FPDF_DestroyLibrary();
+        [DllImport(Dll)] public static extern void FPDF_RenderPage(IntPtr dc, IntPtr page, int x, int y,
+            int width, int height, int rotation, int flags);
         [DllImport(Dll)] public static extern IntPtr FPDF_LoadCustomDocument(ref FileAccess access, IntPtr password);
         [DllImport(Dll)] public static extern uint FPDF_GetLastError();
         [DllImport(Dll)] public static extern void FPDF_CloseDocument(IntPtr document);
@@ -528,6 +629,12 @@ public sealed class PdfRenderer
         [DllImport(Dll)] public static extern int FPDF_GetPageCount(IntPtr document);
         [DllImport(Dll)] public static extern IntPtr FPDF_LoadPage(IntPtr document, int index);
         [DllImport(Dll)] public static extern void FPDF_ClosePage(IntPtr page);
+        [DllImport(Dll)] public static extern int FPDFPage_Flatten(IntPtr page, int flags);
+        [DllImport(Dll)] public static extern int FPDFPage_GetAnnotCount(IntPtr page);
+        [DllImport(Dll)] public static extern IntPtr FPDFPage_GetAnnot(IntPtr page, int index);
+        [DllImport(Dll)] public static extern int FPDFAnnot_GetSubtype(IntPtr annot);
+        [DllImport(Dll)] public static extern void FPDFPage_CloseAnnot(IntPtr annot);
+        [DllImport(Dll)] public static extern int FPDFPage_RemoveAnnot(IntPtr page, int index);
         [DllImport(Dll)] public static extern int FPDFPage_GetRotation(IntPtr page);
         [DllImport(Dll)] public static extern void FPDFPage_SetRotation(IntPtr page, int turns);
         [DllImport(Dll)] public static extern void FPDFPage_SetMediaBox(IntPtr page, float left, float bottom, float right, float top);
