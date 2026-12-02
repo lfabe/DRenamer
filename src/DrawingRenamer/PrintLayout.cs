@@ -9,6 +9,29 @@ internal sealed record PrintLayoutOptions(int Mode, int ScaleMode, double Scale,
 
 internal static class PrintLayout
 {
+    internal static IEnumerable<PrintSheet> Copies(PrintSheet[] plan, int copies, bool collate, bool duplex)
+    {
+        if (plan.Length == 0 || copies is < 1 or > 999) throw new ArgumentException("Недопустимое число копий или страниц.");
+        if (collate)
+        {
+            for (var copy = 0; copy < copies; copy++)
+            {
+                foreach (var side in plan) yield return side;
+                if (duplex && plan.Length % 2 == 1) yield return new([], "");
+            }
+        }
+        else
+        {
+            var step = duplex ? 2 : 1;
+            for (var index = 0; index < plan.Length; index += step)
+                for (var copy = 0; copy < copies; copy++)
+                {
+                    yield return plan[index];
+                    if (duplex) yield return index + 1 < plan.Length ? plan[index + 1] : new([], "");
+                }
+        }
+    }
+
     internal static PrintSheet[] Build(int[] pages, IReadOnlyDictionary<int, (double Width, double Height)> sizes,
         double paperW, double paperH, double x, double y, double width, double height, PrintLayoutOptions options)
     {

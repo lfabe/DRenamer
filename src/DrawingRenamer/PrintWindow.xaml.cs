@@ -383,10 +383,8 @@ public sealed partial class PrintWindow : Window
                     lifetime.Token.ThrowIfCancellationRequested();
                     if (WindowsPrinter.Native.StartDoc(dc, ref info) <= 0) throw new InvalidOperationException("Не удалось создать задание печати.");
                     started = true;
-                    var order = collate ? Enumerable.Range(0, copies).SelectMany(_ => plan)
-                        : plan.SelectMany(p => Enumerable.Repeat(p, copies));
+                    var order = PrintLayout.Copies(plan, copies, collate, sides > 0);
                     using var input = new MemoryStream(document!);
-                    var printed = 0;
                     foreach (var sheet in order)
                     {
                         lifetime.Token.ThrowIfCancellationRequested();
@@ -422,13 +420,13 @@ public sealed partial class PrintWindow : Window
                                 Line(item.ClipX,item.ClipY+item.ClipHeight,item.ClipX,item.ClipY);
                             }
                         }
-                        if (drawMarks)
+                        if (drawMarks && sheet.Placements.Length > 0)
                             foreach (var line in decorations)
                             {
                                 WindowsPrinter.Native.MoveToEx(dc, (int)(line.X1*dx)-ox, (int)(line.Y1*dy)-oy, IntPtr.Zero);
                                 WindowsPrinter.Native.LineTo(dc, (int)(line.X2*dx)-ox, (int)(line.Y2*dy)-oy);
                             }
-                        if (drawLabels)
+                        if (drawLabels && sheet.Placements.Length > 0)
                         {
                             var font = WindowsPrinter.Native.CreateFont(-(int)Math.Round(8 * dy), 0, 0, 0, 400,
                                 0, 0, 0, 1, 0, 0, 0, 0, "Segoe UI");
@@ -446,13 +444,6 @@ public sealed partial class PrintWindow : Window
                             }
                         }
                         if (WindowsPrinter.Native.EndPage(dc) <= 0) throw new IOException("Ошибка передачи страницы принтеру.");
-                        printed++;
-                        if (collate && sides > 0 && plan.Length % 2 == 1 && printed % plan.Length == 0 &&
-                            printed < plan.Length * copies)
-                        {
-                            if (WindowsPrinter.Native.StartPage(dc) <= 0 || WindowsPrinter.Native.EndPage(dc) <= 0)
-                                throw new IOException("Не удалось разделить двусторонние копии.");
-                        }
                     }
                     if (WindowsPrinter.Native.EndDoc(dc) <= 0) throw new IOException("Ошибка завершения задания печати.");
                     started = false;
