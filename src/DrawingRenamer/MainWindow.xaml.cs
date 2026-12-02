@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using Microsoft.UI;
@@ -9,7 +9,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
-using Microsoft.Web.WebView2.Core;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.Pickers;
@@ -577,59 +576,18 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void PrintPdf(object sender, RoutedEventArgs e)
+    private void PrintPdf(object sender, RoutedEventArgs e)
     {
         if (!CanChangeDocuments || printWindow is not null || Documents.SelectedItem is not DocumentRow { IsFile: true } row) return;
-        var viewer = new WebView2();
-        var window = new Window { Title = $"Печать — {row.OriginalName}", Content = viewer };
-        var navigation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var closed = false;
+        var window = new PrintWindow(row.Source, Root.RequestedTheme);
         printWindow = window;
-        window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "DrawingRenamer.ico"));
-        window.AppWindow.Resize(new(1060, 800));
         window.Closed += (_, _) =>
         {
-            closed = true;
-            navigation.TrySetCanceled();
-            viewer.Close();
             printWindow = null;
             if (!closing) UpdateCommands();
         };
         UpdateCommands();
         window.Activate();
-        try
-        {
-            var file = await StorageFile.GetFileFromPathAsync(row.Source);
-            if (closed) return;
-            var environment = await CoreWebView2Environment.CreateWithOptionsAsync(null,
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DrawingRenamer", "PrintView"), null);
-            if (closed) return;
-            await viewer.EnsureCoreWebView2Async(environment);
-            if (closed) return;
-            var source = new Uri(file.Path);
-            ulong? requestedNavigation = null;
-            viewer.NavigationStarting += (_, args) =>
-            {
-                if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var address) && address == source)
-                    requestedNavigation = args.NavigationId;
-            };
-            viewer.NavigationCompleted += (_, args) =>
-            {
-                if (args.NavigationId == requestedNavigation) navigation.TrySetResult(args.IsSuccess);
-            };
-            viewer.Source = source;
-            if (!await navigation.Task) throw new InvalidDataException("Не удалось загрузить PDF для печати.");
-            // The browser print API targets the HTML wrapper; window.print dispatches to the loaded PDF plugin.
-            if (!closed) await viewer.CoreWebView2.ExecuteScriptAsync("window.print();");
-        }
-        catch (OperationCanceledException) when (closed) { }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
-            InvalidOperationException or System.Runtime.InteropServices.COMException)
-        {
-            App.Log.Error("PrintPdf", $"Cannot show print dialog. Source={row.Source}", ex);
-            ViewModel.Message = $"Не удалось открыть окно печати PDF. {ex.Message}";
-            if (!closed) window.Close();
-        }
     }
 
     private async void SplitFromMenu(object sender, RoutedEventArgs e)

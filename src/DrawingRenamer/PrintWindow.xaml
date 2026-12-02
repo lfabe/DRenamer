@@ -1,0 +1,62 @@
+<Window x:Class="DrawingRenamer.PrintWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="Root" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" Language="ru-RU">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <StackPanel Margin="24,20,24,16" Spacing="6">
+            <TextBlock Text="Печать" Style="{StaticResource TitleTextBlockStyle}"/>
+            <TextBlock x:Name="FileLabel" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        </StackPanel>
+        <Grid Grid.Row="1" ColumnSpacing="20" Margin="24,0,24,16">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="300"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <ScrollViewer x:Name="Settings" VerticalScrollBarVisibility="Auto">
+                <StackPanel Spacing="16" Margin="0,0,8,8">
+                    <ComboBox x:Name="Printers" Header="Принтер" HorizontalAlignment="Stretch" SelectionChanged="PrinterChanged"/>
+                    <ComboBox x:Name="Paper" Header="Размер бумаги" DisplayMemberPath="Name" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged"/>
+                    <ComboBox x:Name="Orientation" Header="Ориентация" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged">
+                        <ComboBoxItem Content="Книжная"/><ComboBoxItem Content="Альбомная"/>
+                    </ComboBox>
+                    <ComboBox x:Name="Scale" Header="Масштаб" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged">
+                        <ComboBoxItem Content="Вписать в область печати"/><ComboBoxItem Content="Фактический размер · 100%"/>
+                    </ComboBox>
+                    <TextBox x:Name="Range" Header="Страницы" PlaceholderText="Все страницы" TextChanged="RangeChanged"/>
+                    <TextBlock Text="Например, 1-3, 5" Margin="0,-10,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    <NumberBox x:Name="Copies" Header="Количество копий" Value="1" Minimum="1" Maximum="999" SpinButtonPlacementMode="Compact" ValueChanged="CopiesChanged"/>
+                    <CheckBox x:Name="Collate" Content="Разобрать по копиям" IsChecked="True"/>
+                    <ComboBox x:Name="Sides" Header="Стороны" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="OptionsChanged">
+                        <ComboBoxItem Content="Односторонняя печать"/><ComboBoxItem Content="Двусторонняя · длинный край"/><ComboBoxItem Content="Двусторонняя · короткий край"/>
+                    </ComboBox>
+                    <CheckBox x:Name="Color" Content="Цветная печать" IsChecked="True" Checked="ColorChanged" Unchecked="ColorChanged"/>
+                </StackPanel>
+            </ScrollViewer>
+            <Grid Grid.Column="1" RowSpacing="12">
+                <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Border Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="8" Padding="16">
+                    <Grid x:Name="PreviewArea" SizeChanged="PreviewSizeChanged">
+                        <Canvas x:Name="PaperCanvas" Background="White" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Canvas.Clip><RectangleGeometry x:Name="PaperClip"/></Canvas.Clip>
+                            <Image x:Name="PageImage" Stretch="Fill" AutomationProperties.Name="Предпросмотр печатного листа"/>
+                        </Canvas>
+                        <ProgressRing x:Name="Loading" IsActive="True" Width="32" Height="32"/>
+                    </Grid>
+                </Border>
+                <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+                    <Button x:Name="Previous" Click="PreviousPage" AutomationProperties.Name="Предыдущая выбранная страница"><FontIcon Glyph="&#xE76B;" FontSize="12"/></Button>
+                    <TextBlock x:Name="PageLabel" VerticalAlignment="Center"/>
+                    <Button x:Name="Next" Click="NextPage" AutomationProperties.Name="Следующая выбранная страница"><FontIcon Glyph="&#xE76C;" FontSize="12"/></Button>
+                </StackPanel>
+            </Grid>
+        </Grid>
+        <Grid Grid.Row="2" Padding="24,16" ColumnSpacing="16" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel Spacing="4" VerticalAlignment="Center">
+                <TextBlock x:Name="Summary" TextWrapping="Wrap"/>
+                <TextBlock x:Name="Message" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button x:Name="Cancel" Content="Отмена" Click="CancelPrint"/>
+                <Button x:Name="Print" Content="Печать" Click="StartPrint" Style="{StaticResource AccentButtonStyle}" IsEnabled="False"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

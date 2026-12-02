@@ -116,7 +116,7 @@ public sealed class PdfRenderer
     public int CountPages(Stream input, CancellationToken token) =>
         WithDocument(input, Native.FPDF_GetPageCount, token);
 
-    internal (double Width, double Height) PageSize(Stream input, int number, CancellationToken token) =>
+    public (double Width, double Height) PageSize(Stream input, int number, CancellationToken token) =>
         WithDocument<(double, double)>(input, document =>
         {
             var page = Native.FPDF_LoadPage(document, number - 1);
@@ -127,6 +127,19 @@ public sealed class PdfRenderer
 
     public Raster Render(string path, int number, Area crop, int maxEdge, CancellationToken token) =>
         Render(path, number, crop, maxEdge, token, 0);
+
+    public Raster RenderPrintPreview(Stream input, int number, int maxEdge, CancellationToken token)
+    {
+        if (number < 1 || maxEdge is < 32 or > 4096) throw new ArgumentOutOfRangeException(nameof(number));
+        return WithDocument(input, doc => RenderPage(doc, number, Area.Full, maxEdge, token, 0, 0x801), token);
+    }
+
+    public void ValidatePrinting(Stream input, CancellationToken token) => WithDocument(input, doc =>
+    {
+        if ((Native.FPDF_GetDocPermissions(doc) & 4) == 0)
+            throw new InvalidDataException("Защита PDF запрещает печать.");
+        return true;
+    }, token);
 
     internal Raster Render(string path, int number, Area crop, int maxEdge, CancellationToken token, int turn,
         PageAlignment? alignment = null)
@@ -467,7 +480,7 @@ public sealed class PdfRenderer
     }
 
     private static Raster RenderPage(IntPtr document, int number, Area crop, int maxEdge,
-        CancellationToken token, int turn)
+        CancellationToken token, int turn, int flags = 0)
     {
         var page = Native.FPDF_LoadPage(document, number - 1);
         if (page == IntPtr.Zero) throw new InvalidDataException("Не удалось открыть страницу PDF.");
@@ -489,7 +502,7 @@ public sealed class PdfRenderer
                 Native.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xffffffff);
                 Native.FPDF_RenderPageBitmap(bitmap, page, -(int)Math.Round(crop.X * pageWidth * scale),
                     -(int)Math.Round(crop.Y * pageHeight * scale), (int)Math.Ceiling(pageWidth * scale),
-                    (int)Math.Ceiling(pageHeight * scale), turn, 0);
+                    (int)Math.Ceiling(pageHeight * scale), turn, flags);
                 token.ThrowIfCancellationRequested();
                 var stride = Native.FPDFBitmap_GetStride(bitmap);
                 var buffer = Native.FPDFBitmap_GetBuffer(bitmap);
@@ -501,6 +514,24 @@ public sealed class PdfRenderer
             finally { Native.FPDFBitmap_Destroy(bitmap); }
         }
         finally { Native.FPDF_ClosePage(page); }
+    }
+
+    public void PrintPage(Stream input, int number, IntPtr dc, int x, int y, int width, int height,
+        CancellationToken token)
+    {
+        WithDocument(input, document =>
+        {
+            if ((Native.FPDF_GetDocPermissions(document) & 4) == 0)
+                throw new InvalidDataException("Защита PDF запрещает печать.");
+            if (number < 1 || number > Native.FPDF_GetPageCount(document) || width <= 0 || height <= 0 || dc == IntPtr.Zero)
+                throw new ArgumentOutOfRangeException(nameof(number));
+            var sheet = Native.FPDF_LoadPage(document, number - 1);
+            if (sheet == IntPtr.Zero) throw new InvalidDataException("Не удалось открыть лист для печати.");
+            try { Native.FPDF_RenderPage(dc, sheet, x, y, width, height, 0, 0x801); }
+            finally { Native.FPDF_ClosePage(sheet); }
+            token.ThrowIfCancellationRequested();
+            return true;
+        }, token);
     }
 
     private static class Native
@@ -520,6 +551,8 @@ public sealed class PdfRenderer
         public readonly record struct Matrix(float A, float B, float C, float D, float E, float F);
         [DllImport(Dll)] public static extern void FPDF_InitLibrary();
         [DllImport(Dll)] public static extern void FPDF_DestroyLibrary();
+        [DllImport(Dll)] public static extern void FPDF_RenderPage(IntPtr dc, IntPtr page, int x, int y,
+            int width, int height, int rotation, int flags);
         [DllImport(Dll)] public static extern IntPtr FPDF_LoadCustomDocument(ref FileAccess access, IntPtr password);
         [DllImport(Dll)] public static extern uint FPDF_GetLastError();
         [DllImport(Dll)] public static extern void FPDF_CloseDocument(IntPtr document);
