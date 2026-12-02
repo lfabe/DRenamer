@@ -34,6 +34,10 @@
         <Grid>
             <TextBlock Text="Drawing Renamer" Style="{StaticResource TitleTextBlockStyle}" />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                <Button x:Name="OpenPdfButton" Content="Открыть PDF" Click="OpenPdf" IsEnabled="False"
+                        ToolTipService.ToolTip="Открыть выбранный файл с диска в PDF-программе Windows"/>
+                <Button x:Name="PrintPdfButton" Content="Печать" Click="PrintPdf" IsEnabled="False"
+                        ToolTipService.ToolTip="Выбрать принтер и параметры печати сохранённого PDF. Правки предпросмотра сначала сохраните переименованием."/>
                 <Button Content="Журнал" Click="ShowHistory"/>
                 <Button Content="Настройки">
                     <Button.Flyout>
@@ -223,10 +227,11 @@
                         </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="local:DocumentRow">
-                                <Grid ColumnSpacing="8" MinHeight="44" Padding="12,0" Background="Transparent"
+                                <Grid ColumnSpacing="8" MinHeight="44" Padding="12,0" Background="Transparent" DoubleTapped="OpenPdfByDoubleTap"
                                       AutomationProperties.Name="{x:Bind OriginalName, Mode=OneWay}">
                                     <Grid.ContextFlyout>
                                         <MenuFlyout>
+                                            <MenuFlyoutItem Text="Открыть" Tag="{x:Bind}" Click="OpenPdf" Visibility="{x:Bind IsFile}"/>
                                             <MenuFlyoutItem Text="Распознать" Tag="{x:Bind}" Click="AnalyzeDocumentFromMenu" Visibility="{x:Bind IsFile}"/>
                                             <MenuFlyoutItem Text="Разбить" Tag="{x:Bind}" Click="SplitFromMenu" Visibility="{x:Bind IsFile}"/>
                                             <MenuFlyoutItem Text="Убрать из группы" Tag="{x:Bind}" Click="DetachMergePage"

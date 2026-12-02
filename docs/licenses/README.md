@@ -10,7 +10,7 @@
 | ONNX Runtime 1.24.4 | MIT. Уведомления для сторонних компонентов включены из NuGet. [Пакет](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.24.4) |
 | CommunityToolkit.Mvvm 8.4.2 и .NET | MIT. Лицензионные уведомления взяты из пакетов. [CommunityToolkit](https://github.com/CommunityToolkit/dotnet), [.NET](https://github.com/dotnet/runtime) |
 | Windows App SDK 2.6.5 | Microsoft Software License Terms. Раздел 3 разрешает распространять файлы, скопированные NuGet в приложение, с указанными там условиями. [Пакет runtime](https://www.nuget.org/packages/Microsoft.WindowsAppSDK.Runtime/2.6.5) |
-| WebView2 SDK 1.0.3719.77 | Лицензия и уведомления Microsoft из транзитивного пакета. Приложение не создаёт WebView. [Пакет](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3719.77) |
+| WebView2 SDK 1.0.3719.77 | Лицензия и уведомления Microsoft из транзитивного пакета. Используется для предпросмотра и настройки печати PDF; среда WebView2 Runtime устанавливается отдельно. [Пакет](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3719.77) |
 | Visual C++ Runtime v143 x64 | App-local DLL из каталога `VC\Redist` Visual Studio. [Условия распространения](https://learn.microsoft.com/visualstudio/releases/2022/redistribution#visual-c-runtime-files) |
 
 Windows SDK BuildTools, MSIX BuildTools и зависимости xUnit используются при сборке или тестировании. Точный граф зависимостей закреплён в `packages.lock.json` каждого проекта.

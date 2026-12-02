@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
+using Microsoft.Web.WebView2.Core;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 using Windows.Storage.Pickers;
@@ -26,6 +27,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? preview;
     private CancellationTokenSource? cropSearch;
     private DocumentRow? current;
+    private Window? printWindow;
     private int page = 1;
     private int pageCount;
     private (int Width, int Height) sheetSize;
@@ -70,7 +72,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         foreach (var button in new ButtonBase[]
         {
-            AddFilesButton, AddFolderButton, RecursiveCheckBox, RefreshButton, AnalyzeButton, ConfirmButton,
+            OpenPdfButton, PrintPdfButton, AddFilesButton, AddFolderButton, RecursiveCheckBox, RefreshButton, AnalyzeButton, ConfirmButton,
             CancelButton, UndoButton, RenameButton, AllFilesCheckBox, PreviousButton, NextButton,
             ZoomOutButton, ZoomInButton, RotateLeftButton, RotateRightButton, FitPageButton, FitStampButton,
             DeskewButton, CropButton, StartManualRegionsButton, ToggleRegionsButton, MarkDesignationButton,
@@ -119,6 +121,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closing = true;
+            printWindow?.Close();
             scannerTimer.Stop();
             analysisTimer.Stop();
             preview?.Cancel();
@@ -175,6 +178,9 @@ public sealed partial class MainWindow : Window
     private void UpdateCommands()
     {
         var available = CanChangeDocuments;
+        var selectedFile = Documents.SelectedItem is DocumentRow { IsFile: true };
+        OpenPdfButton.IsEnabled = available && selectedFile;
+        PrintPdfButton.IsEnabled = available && selectedFile && printWindow is null;
         AddFilesButton.IsEnabled = available;
         AddFolderButton.IsEnabled = available;
         RecursiveCheckBox.IsEnabled = available;
@@ -540,6 +546,90 @@ public sealed partial class MainWindow : Window
     {
         if (CanChangeDocuments && sender is MenuFlyoutItem { Tag: DocumentRow row })
             await ViewModel.AnalyzeDocumentAsync(row);
+    }
+
+    private async void OpenPdf(object sender, RoutedEventArgs e) => await OpenPdfAsync(
+        sender is MenuFlyoutItem { Tag: DocumentRow row } ? row : Documents.SelectedItem as DocumentRow);
+
+    private async void OpenPdfByDoubleTap(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: DocumentRow { IsFile: true } row } || !CanChangeDocuments) return;
+        for (var element = e.OriginalSource as DependencyObject; element is not null && !ReferenceEquals(element, sender);
+            element = VisualTreeHelper.GetParent(element))
+            if (element is ButtonBase) return;
+        e.Handled = true;
+        await OpenPdfAsync(row);
+    }
+
+    private async Task OpenPdfAsync(DocumentRow? row)
+    {
+        if (!CanChangeDocuments || row is not { IsFile: true }) return;
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(row.Source);
+            if (!await Windows.System.Launcher.LaunchFileAsync(file))
+                ViewModel.Message = "Не удалось открыть PDF. Проверьте программу для PDF по умолчанию в Windows.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.COMException)
+        {
+            App.Log.Error("OpenPdf", $"Cannot open. Source={row.Source}", ex);
+            ViewModel.Message = $"Не удалось открыть PDF. {ex.Message}";
+        }
+    }
+
+    private async void PrintPdf(object sender, RoutedEventArgs e)
+    {
+        if (!CanChangeDocuments || printWindow is not null || Documents.SelectedItem is not DocumentRow { IsFile: true } row) return;
+        var viewer = new WebView2();
+        var window = new Window { Title = $"Печать — {row.OriginalName}", Content = viewer };
+        var navigation = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = false;
+        printWindow = window;
+        window.AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "DrawingRenamer.ico"));
+        window.AppWindow.Resize(new(1060, 800));
+        window.Closed += (_, _) =>
+        {
+            closed = true;
+            navigation.TrySetCanceled();
+            viewer.Close();
+            printWindow = null;
+            if (!closing) UpdateCommands();
+        };
+        UpdateCommands();
+        window.Activate();
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(row.Source);
+            if (closed) return;
+            var environment = await CoreWebView2Environment.CreateWithOptionsAsync(null,
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DrawingRenamer", "PrintView"), null);
+            if (closed) return;
+            await viewer.EnsureCoreWebView2Async(environment);
+            if (closed) return;
+            var source = new Uri(file.Path);
+            ulong? requestedNavigation = null;
+            viewer.NavigationStarting += (_, args) =>
+            {
+                if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var address) && address == source)
+                    requestedNavigation = args.NavigationId;
+            };
+            viewer.NavigationCompleted += (_, args) =>
+            {
+                if (args.NavigationId == requestedNavigation) navigation.TrySetResult(args.IsSuccess);
+            };
+            viewer.Source = source;
+            if (!await navigation.Task) throw new InvalidDataException("Не удалось загрузить PDF для печати.");
+            // The browser print API targets the HTML wrapper; window.print dispatches to the loaded PDF plugin.
+            if (!closed) await viewer.CoreWebView2.ExecuteScriptAsync("window.print();");
+        }
+        catch (OperationCanceledException) when (closed) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            App.Log.Error("PrintPdf", $"Cannot show print dialog. Source={row.Source}", ex);
+            ViewModel.Message = $"Не удалось открыть окно печати PDF. {ex.Message}";
+            if (!closed) window.Close();
+        }
     }
 
     private async void SplitFromMenu(object sender, RoutedEventArgs e)
