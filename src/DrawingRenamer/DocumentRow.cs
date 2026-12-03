@@ -48,7 +48,11 @@ public sealed partial class DocumentRow : ObservableObject
     public string QueueNewName => InMergeProposal ? "" : NewName;
     public bool ShowBranchContinuation => InMergeProposal && !IsGroupTail;
     public string RemoveQueueLabel => IsMergeHeader ? "Удалить группу из списка" : "Удалить из списка";
-    public string GroupLabel => $"{(MergeExpanded ? "▾" : "▸")}  {MergeProposal?.Label}";
+    public string GroupLabel => $"{(MergeExpanded || SearchExpanded ? "▾" : "▸")}  {MergeProposal?.Label}";
+    public bool CanToggleMerge => !SearchExpanded;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(GroupLabel), nameof(CanToggleMerge))]
+    public partial bool SearchExpanded { get; set; }
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(GroupLabel))]
     internal partial bool MergeExpanded { get; set; }

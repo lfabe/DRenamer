@@ -17,6 +17,8 @@
     <Compile Include="../../src/DrawingRenamer/PrintOptions.cs" Link="PrintOptions.cs" />
     <Compile Include="../../src/DrawingRenamer/PrintLayout.cs" Link="PrintLayout.cs" />
     <Compile Include="../../src/DrawingRenamer/WindowsPrinter.cs" Link="WindowsPrinter.cs" />
+    <Compile Include="../../src/DrawingRenamer/QueueSearch.cs" Link="QueueSearch.cs" />
+    <Compile Include="../../src/DrawingRenamer/PreviewNavigation.cs" Link="PreviewNavigation.cs" />
     <Using Include="Xunit" />
     <PdfFixtureName Include="outline-form1.pdf;protected.pdf;scan-form1.pdf;scan-gasket.pdf;scan-connector.pdf;scan-italic.pdf;scan-italic-faded.pdf;scan-rotated.pdf;scan-skewed.pdf;scan-assembly.pdf;scan-nut.pdf;scan-specification.pdf;scan-sideways.pdf;scan-numbered-batch.pdf;scan-continuation-skewed.pdf;scan-framed-skewed.pdf" />
     <PdfFixtureName Include="scan-recovered-frame.pdf" />

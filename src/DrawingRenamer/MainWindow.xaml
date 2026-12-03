@@ -5,6 +5,9 @@
     xmlns:local="using:DrawingRenamer">
     <Grid x:Name="Root" Padding="20,16" RowSpacing="12" Language="ru-RU" AllowDrop="True"
           Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="FocusQueueSearch"/>
+        </Grid.KeyboardAccelerators>
         <Grid.Resources>
             <local:QueueColumns x:Key="FileQueueColumns"/>
             <Style x:Key="QueueGripStyle" TargetType="primitives:Thumb">
@@ -128,7 +131,17 @@
             <Grid.ColumnDefinitions><ColumnDefinition Width="6*"/><ColumnDefinition Width="5*"/></Grid.ColumnDefinitions>
             <Border SizeChanged="QueueSizeChanged" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                <Grid>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <StackPanel Margin="12,12,12,0" Spacing="4">
+                    <TextBox x:Name="QueueSearchBox" PlaceholderText="Поиск по списку файлов (Ctrl+F)"
+                             TextChanged="QueueSearchChanged" KeyDown="QueueSearchKeyDown"
+                             AutomationProperties.Name="Поиск по списку файлов"
+                             AutomationProperties.HelpText="Поиск по исходному и новому имени, обозначению и наименованию. Escape очищает поиск."/>
+                    <TextBlock x:Name="SearchSummary" Visibility="Collapsed" TextWrapping="Wrap"
+                               Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+                <ScrollViewer Grid.Row="1" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                               VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
                 <Grid RowSpacing="8" Width="{Binding TableWidth, Source={StaticResource FileQueueColumns}}">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -279,7 +292,7 @@
                                                ToolTipService.ToolTip="{x:Bind Diagnostic, Mode=OneWay}"
                                                AutomationProperties.HelpText="{x:Bind Diagnostic, Mode=OneWay}"/>
                                     <Button Grid.Column="{Binding GroupIndex, Source={StaticResource FileQueueColumns}}" Grid.ColumnSpan="{Binding GroupSpan, Source={StaticResource FileQueueColumns}}" Content="{x:Bind GroupLabel, Mode=OneWay}" Tag="{x:Bind}" Click="ToggleMergeGroup"
-                                            Visibility="{x:Bind IsMergeHeader}" HorizontalAlignment="Left"
+                                            Visibility="{x:Bind IsMergeHeader}" IsEnabled="{x:Bind CanToggleMerge, Mode=OneWay}" HorizontalAlignment="Left"
                                             Padding="4,3,8,3" FontWeight="SemiBold" ToolTipService.ToolTip="Свернуть или раскрыть листы"/>
                                     <Button Grid.Column="{Binding StatusIndex, Source={StaticResource FileQueueColumns}}" Content="Объединить" Tag="{x:Bind}" Click="MergeSelected" Padding="7,4"
                                             Visibility="{x:Bind IsMergeHeader}" IsEnabled="{x:Bind MergeEnabled, Mode=OneWay}"
@@ -294,6 +307,7 @@
                                HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
                 </Grid>
                 </ScrollViewer>
+                </Grid>
             </Border>
             <Border Grid.Column="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                     CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
@@ -334,10 +348,9 @@
                     <Border Grid.Row="1" MinHeight="140" CornerRadius="4" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
                         <Grid>
                             <ScrollViewer x:Name="PreviewScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
-                                          PointerWheelChanged="ScrollPreviewHorizontally"
                                           ZoomMode="Enabled" MinZoomFactor=".25" MaxZoomFactor="5">
                                 <Canvas x:Name="SheetExtent" HorizontalAlignment="Center" VerticalAlignment="Top"
-                                        PointerWheelChanged="ScrollPreviewHorizontally">
+                                        PointerWheelChanged="NavigatePreviewWithWheel">
                                     <Canvas x:Name="Sheet" Background="White" RenderTransformOrigin="0.5,0.5"
                                             PointerPressed="RegionPressed" PointerMoved="RegionMoved" PointerReleased="RegionReleased"
                                             PointerCaptureLost="RegionCaptureLost">
@@ -405,7 +418,7 @@
                         </ScrollViewer>
                         <TextBlock x:Name="MergeDestination" TextWrapping="Wrap"/>
                     </StackPanel>
-                    <StackPanel x:Name="Editor" Spacing="7" Visibility="Collapsed">
+                    <StackPanel x:Name="Editor" Spacing="7" Visibility="Collapsed" LostFocus="EditorLostFocus">
                         <ComboBox x:Name="CandidatePicker" Header="Варианты распознавания" Visibility="Collapsed"
                                   HorizontalAlignment="Stretch" SelectionChanged="CandidateChanged"/>
                         <Grid ColumnSpacing="8">

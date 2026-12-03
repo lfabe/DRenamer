@@ -45,6 +45,9 @@ public sealed partial class MainWindow : Window
     private bool settingsLoaded;
     private bool syncingScannerCutoff;
     private bool refreshingDocumentRows;
+    private string queueSearch = "";
+    private bool searchRefreshPending;
+    private PointerRoutedEventArgs? lastPreviewWheel;
     private readonly ObservableCollection<DocumentRow> visibleRows = [];
     private readonly Dictionary<string, DocumentRow> mergeHeaders = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<DocumentRow> animatingGroups = [];
@@ -78,6 +81,8 @@ public sealed partial class MainWindow : Window
             MarkNameButton, MarkStampButton, ReadRegionsButton, SaveRegionsButton, ConfirmValuesButton
         }) button.Click += DocumentActionClicked;
         Documents.ItemsSource = visibleRows;
+        PreviewScroll.AddHandler(UIElement.PointerWheelChangedEvent,
+            new PointerEventHandler(NavigatePreviewWithWheel), true);
         UpdateScannerCutoff();
         ApplyTheme();
         PreviewScroll.ViewChanged += (_, _) =>
@@ -157,6 +162,36 @@ public sealed partial class MainWindow : Window
     private void QueueRowChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(DocumentRow.Included) && !updatingAllChecks) UpdateCommands();
+        if (queueSearch.Length == 0 || searchRefreshPending || e.PropertyName is not
+            (nameof(DocumentRow.Source) or nameof(DocumentRow.Designation) or
+            nameof(DocumentRow.DocumentName) or nameof(DocumentRow.NewName))) return;
+        // Field edits notify several properties; refresh after the setter has finished.
+        searchRefreshPending = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            searchRefreshPending = false;
+            if (!closing) RefreshDocumentRows();
+        });
+    }
+
+    private void QueueSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        queueSearch = QueueSearchBox.Text.Trim();
+        RefreshDocumentRows();
+    }
+
+    private void QueueSearchKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Escape) return;
+        QueueSearchBox.Text = "";
+        e.Handled = true;
+    }
+
+    private void FocusQueueSearch(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs e)
+    {
+        QueueSearchBox.Focus(FocusState.Keyboard);
+        QueueSearchBox.SelectAll();
+        e.Handled = true;
     }
 
     private void ToggleAllFiles(object sender, RoutedEventArgs e)
@@ -200,6 +235,7 @@ public sealed partial class MainWindow : Window
         UndoButton.IsEnabled = available && ViewModel.CanUndo;
         Editor.IsHitTestVisible = available;
         Documents.IsEnabled = available;
+        QueueSearchBox.IsEnabled = available;
         RotateLeftButton.IsEnabled = RotateRightButton.IsEnabled = available && PageImage.Source is not null;
         FitPageButton.IsEnabled = PageImage.Source is not null;
         FitStampButton.IsEnabled = PageImage.Source is not null && CurrentStamp is { IsValid: true };
@@ -208,7 +244,11 @@ public sealed partial class MainWindow : Window
         MarkDesignationButton.IsEnabled = MarkNameButton.IsEnabled = MarkStampButton.IsEnabled = available;
         ReadRegionsButton.IsEnabled = available && designation.HasValue;
         SaveRegionsButton.IsEnabled = available && designation.HasValue && name.HasValue;
-        EmptyQueue.Visibility = ViewModel.Rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyQueue.Text = ViewModel.Rows.Count == 0 ? "Перетащите PDF-файлы или папки в окно."
+            : "По запросу ничего не найдено. Измените или очистите поиск.";
+        EmptyQueue.Visibility = visibleRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SearchSummary.Visibility = queueSearch.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SearchSummary.Text = $"Найдено файлов: {visibleRows.Count(row => row.IsFile)} из {ViewModel.Rows.Count}. Отметки скрытых файлов сохраняются.";
         RestoreDocumentNavigation();
     }
 
@@ -620,7 +660,7 @@ public sealed partial class MainWindow : Window
 
     private async void RefreshDocumentRows(DocumentRow? preferred = null)
     {
-        if (refreshingDocumentRows) return;
+        if (refreshingDocumentRows || (queueSearch.Length > 0 && EditorHasFocus)) return;
         var selected = preferred ?? Documents.SelectedItem as DocumentRow ?? ViewModel.Selected;
         var wasFlat = mergeHeaders.Count == 0;
         var activeKeys = ViewModel.MergeProposals.Select(proposal => proposal.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -635,19 +675,22 @@ public sealed partial class MainWindow : Window
         {
             if (!members.TryGetValue(row, out var proposal))
             {
-                visible.Add(row);
+                if (QueueSearch.Matches(row, queueSearch)) visible.Add(row);
                 continue;
             }
             if (!addedHeaders.Add(proposal.Key)) continue;
+            var pages = QueueSearch.MatchingPages(proposal, actualRows, queueSearch);
+            if (pages.Length == 0) continue;
             if (!mergeHeaders.TryGetValue(proposal.Key, out var header))
             {
                 header = new DocumentRow(proposal.Label) { MergeProposal = proposal, MergeExpanded = true };
                 mergeHeaders.Add(proposal.Key, header);
             }
             header.UpdateMergeHeader(proposal);
+            header.SearchExpanded = queueSearch.Length > 0;
+            if (header.SearchExpanded) header.Diagnostic += " Объединение включает все листы группы, в том числе скрытые поиском.";
             visible.Add(header);
-            if (!header.MergeExpanded) continue;
-            var pages = proposal.Ordered.Where(actualRows.Contains).ToArray();
+            if (!header.MergeExpanded && queueSearch.Length == 0) continue;
             for (var i = 0; i < pages.Length; i++)
             {
                 pages[i].IsGroupTail = i == pages.Length - 1;
@@ -660,6 +703,7 @@ public sealed partial class MainWindow : Window
         if ((next is null || (wasFlat && Documents.SelectedItems.Count < 2)) && selected is not null &&
             members.TryGetValue(selected, out var selectedGroup))
             mergeHeaders.TryGetValue(selectedGroup.Key, out next);
+        if (next is not null && !visibleSet.Contains(next)) next = null;
         refreshingDocumentRows = true;
         try
         {
@@ -684,7 +728,8 @@ public sealed partial class MainWindow : Window
 
     private async void ToggleMergeGroup(object sender, RoutedEventArgs e)
     {
-        if (!CanChangeDocuments || sender is not Button { Tag: DocumentRow { IsMergeHeader: true } header }) return;
+        if (!CanChangeDocuments || queueSearch.Length > 0 ||
+            sender is not Button { Tag: DocumentRow { IsMergeHeader: true } header }) return;
         if (!animatingGroups.Add(header))
         {
             if (!pendingGroupToggles.Add(header)) pendingGroupToggles.Remove(header);
@@ -732,6 +777,26 @@ public sealed partial class MainWindow : Window
         if (CanChangeDocuments && current?.MergeEligible == true) ViewModel.RefreshMergeProposals();
     }
 
+    private bool EditorHasFocus
+    {
+        get
+        {
+            for (var element = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
+                element is not null; element = VisualTreeHelper.GetParent(element))
+                if (ReferenceEquals(element, Editor)) return true;
+            return false;
+        }
+    }
+
+    private void EditorLostFocus(object sender, RoutedEventArgs e)
+    {
+        // Let focus settle, including Tab between fields. Never rebind a textbox while the user is typing.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!closing && queueSearch.Length > 0 && !EditorHasFocus) RefreshDocumentRows();
+        });
+    }
+
     private async void SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!refreshingDocumentRows) await UpdateDocumentSelectionAsync();
@@ -747,7 +812,9 @@ public sealed partial class MainWindow : Window
         Editor.Visibility = selected is { IsFile: true } ? Visibility.Visible : Visibility.Collapsed;
         RegionControls.Visibility = PageImage.Source is not null && Alignment.Crop is null ? Editor.Visibility : Visibility.Collapsed;
         UpdateRegionGuidance();
-        if (selected is { IsMergeHeader: true }) selected = group?.Ordered.FirstOrDefault();
+        if (selected is { IsMergeHeader: true })
+            selected = group is null ? null : visibleRows.FirstOrDefault(row => row.IsFile && group.Pages.Contains(row))
+                ?? group.Ordered.FirstOrDefault();
         if (current == selected) return;
         if (current is not null) current.PropertyChanged -= RowChanged;
         current = selected;
@@ -1071,14 +1138,23 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ScrollPreviewHorizontally(object sender, PointerRoutedEventArgs e)
+    private async void NavigatePreviewWithWheel(object sender, PointerRoutedEventArgs e)
     {
-        if ((e.KeyModifiers & Windows.System.VirtualKeyModifiers.Shift) == 0) return;
+        // The sheet gets the event before ScrollViewer; the viewer also handles its empty background.
+        if (ReferenceEquals(lastPreviewWheel, e)) return;
+        lastPreviewWheel = e;
         var input = e.GetCurrentPoint(PreviewScroll).Properties;
-        if (input.IsHorizontalMouseWheel) return;
-        var offset = PreviewScroll.HorizontalOffset - input.MouseWheelDelta * .8;
-        PreviewScroll.ChangeView(Math.Clamp(offset, 0, PreviewScroll.ScrollableWidth), null, null, true);
+        if (input.IsHorizontalMouseWheel || (e.KeyModifiers & Windows.System.VirtualKeyModifiers.Control) != 0) return;
         e.Handled = true;
+        if ((e.KeyModifiers & Windows.System.VirtualKeyModifiers.Shift) != 0)
+        {
+            var offset = PreviewScroll.HorizontalOffset - input.MouseWheelDelta * .8;
+            PreviewScroll.ChangeView(Math.Clamp(offset, 0, PreviewScroll.ScrollableWidth), null, null, true);
+            return;
+        }
+        if (!CanChangeDocuments || current is null || preview is not null || PageImage.Source is null || dragStart.HasValue) return;
+        var next = PreviewNavigation.PageAfterWheel(page, pageCount, input.MouseWheelDelta);
+        if (next != page) await SelectPageAsync(next);
     }
 
     private void RotateSheet(int degrees)
