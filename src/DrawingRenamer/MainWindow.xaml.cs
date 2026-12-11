@@ -74,7 +74,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         foreach (var button in new ButtonBase[]
         {
-            OpenPdfButton, PrintPdfButton, AddFilesButton, AddFolderButton, RecursiveCheckBox, RefreshButton, AnalyzeButton, ConfirmButton,
+            OpenPdfButton, AddFilesButton, AddFolderButton, RecursiveCheckBox, RefreshButton, AnalyzeButton, ConfirmButton,
             CancelButton, UndoButton, RenameButton, AllFilesCheckBox, PreviousButton, NextButton,
             ZoomOutButton, ZoomInButton, RotateLeftButton, RotateRightButton, FitPageButton, FitStampButton,
             DeskewButton, CropButton, StartManualRegionsButton, ToggleRegionsButton, MarkDesignationButton,
@@ -266,7 +266,7 @@ public sealed partial class MainWindow : Window
 
     private void RestoreDocumentNavigation()
     {
-        if (!CanChangeDocuments || documentNavigationReturn is not { } pending) return;
+        if (printWindow is not null || !CanChangeDocuments || documentNavigationReturn is not { } pending) return;
         documentNavigationReturn = null;
         var focus = FocusManager.GetFocusedElement(Root.XamlRoot);
         if (!ReferenceEquals(focus, pending.Button) && !ReferenceEquals(focus, pending.Focus)) return;
@@ -619,12 +619,17 @@ public sealed partial class MainWindow : Window
     private void PrintPdf(object sender, RoutedEventArgs e)
     {
         if (!CanChangeDocuments || printWindow is not null || Documents.SelectedItem is not DocumentRow { IsFile: true } row) return;
-        var window = new PrintWindow(row.Source, Root.RequestedTheme, page);
+        var window = new PrintWindow(this, row.Source, Root.RequestedTheme, page);
+        documentNavigationReturn = null;
         printWindow = window;
         window.Closed += (_, _) =>
         {
             printWindow = null;
-            if (!closing) UpdateCommands();
+            if (!closing)
+            {
+                UpdateCommands();
+                Documents.Focus(FocusState.Programmatic);
+            }
         };
         UpdateCommands();
         window.Activate();
@@ -1153,6 +1158,12 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (!CanChangeDocuments || current is null || preview is not null || PageImage.Source is null || dragStart.HasValue) return;
+        if (PreviewNavigation.VerticalOffsetAfterWheel(PreviewScroll.VerticalOffset, PreviewScroll.ScrollableHeight,
+            input.MouseWheelDelta) is double vertical)
+        {
+            PreviewScroll.ChangeView(null, vertical, null, true);
+            return;
+        }
         var next = PreviewNavigation.PageAfterWheel(page, pageCount, input.MouseWheelDelta);
         if (next != page) await SelectPageAsync(next);
     }

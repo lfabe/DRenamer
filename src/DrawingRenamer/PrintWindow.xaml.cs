@@ -33,11 +33,18 @@ public sealed partial class PrintWindow : Window
     private (double Width, double Height) pageSize;
     private (double Width, double Height, double X, double Y, double AreaW, double AreaH) paperSize;
 
-    public PrintWindow(string source, ElementTheme theme, int currentPage = 1)
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
+
+    public PrintWindow(Window owner, string source, ElementTheme theme, int currentPage = 1)
     {
         path = source;
         initialPage = currentPage;
         InitializeComponent();
+        const int gwlpHwndParent = -8;
+        SetWindowLongPtr(WindowNative.GetWindowHandle(this), gwlpHwndParent, WindowNative.GetWindowHandle(owner));
+        if (Marshal.GetLastPInvokeError() != 0)
+            App.Log.Error("Print", "Cannot set print window owner.", new System.ComponentModel.Win32Exception());
         Root.RequestedTheme = theme;
         Title = $"Печать — {System.IO.Path.GetFileName(source)}";
         FileLabel.Text = System.IO.Path.GetFileName(source);
