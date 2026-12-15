@@ -762,7 +762,7 @@ public sealed partial class MainWindow : Window
         if (!CanChangeDocuments || sender is not Button { Tag: DocumentRow { MergeProposal: { } proposal } }) return;
         if (proposal.Pages.Any(row => row.PageAlignments.GetValueOrDefault(1).Crop is { } crop &&
                 (crop.HasOutsideInk || crop.RequiresReview)) &&
-            !await ConfirmDialog("Объединение с обрезкой", "На некоторых листах рамка восстановлена по сохранившимся сторонам или за границей обрезки замечены отметки. Проверьте контуры в предпросмотре. Объединить листы с выбранной обрезкой?", "Объединить"))
+            !await ConfirmDialog("Объединение с обрезкой", "На некоторых листах нужно проверить формат, рамку или отметки за границей обрезки. Проверьте контуры в предпросмотре. Объединить листы с выбранной обрезкой?", "Объединить"))
             return;
         await ViewModel.MergeAsync(proposal);
     }
@@ -1126,7 +1126,8 @@ public sealed partial class MainWindow : Window
             row.Diagnostic = "Проверьте контур обрезки и подтвердите значения.";
             FitSheet();
             var warning = crop.HasOutsideInk ? " · За границей есть видимые отметки. Проверьте результат." : "";
-            if (crop.RequiresReview) warning += " · Рамка восстановлена по сохранившимся сторонам. Проверьте контур и формат.";
+            if (crop.FormatInferred) warning += " · Формат определён по рамке и крупнее страницы PDF. Проверьте контур и формат.";
+            else if (crop.RequiresReview) warning += " · Рамка восстановлена по сохранившимся сторонам. Проверьте контур и формат.";
             var margins = horizontal ? "Поле 20 мм сверху, остальные — по 5 мм" : "Поле 20 мм слева, остальные — по 5 мм";
             ViewModel.Message = $"Предложение обрезки {crop.Format} · {crop.WidthMm} × {crop.HeightMm} мм · {margins}{warning} · Нажмите «Подтвердить».";
         }
@@ -1526,7 +1527,7 @@ public sealed partial class MainWindow : Window
             if (edits.Any(edit => edit.Crop?.HasOutsideInk == true))
                 summary += " На некоторых листах за границей обрезки замечены отметки.";
             if (edits.Any(edit => edit.Crop?.RequiresReview == true))
-                summary += " На некоторых листах рамка восстановлена по сохранившимся сторонам. Проверьте контуры и формат в предпросмотре.";
+                summary += " Некоторые листы требуют проверки. Проверьте контуры и формат в предпросмотре.";
             var details = skipped.Select(plan => $"{Path.GetFileName(plan.Source)}\n{plan.Message}")
                 .Concat(pending.Select(plan => string.Equals(plan.Source, plan.Target, StringComparison.OrdinalIgnoreCase)
                     ? $"{Path.GetFileName(plan.Source)}\nСохранить правки листов в этом PDF."

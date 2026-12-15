@@ -35,6 +35,7 @@ internal static class ScanDeskew
                     return (slope, false);
             }
         }
+        double? reducedSlope = null;
         foreach (var slope in fallback)
         {
             var alignment = new PageAlignment(-Math.Atan(slope) * 180 / Math.PI, 1);
@@ -42,10 +43,15 @@ internal static class ScanDeskew
             for (var turn = 0; turn < 4; turn++)
             {
                 var (w, h) = (turn & 1) == 0 ? (width, height) : (height, width);
-                if (DrawingFrameCrop.SupportsAlignment(leveled.Orient(turn), w, h, token)) return (slope, true);
+                var upright = leveled.Orient(turn);
+                if (DrawingFrameCrop.SupportsAlignment(upright, w, h, token)) return (slope, true);
+                // A reduced scan has narrower margins than the PDF size predicts. Keep this
+                // estimate for crop review only, after exhausting the original alignment checks.
+                if (reducedSlope is null && DrawingFrameCrop.Find(upright, w, h, turn, null, token)?.FormatInferred == true)
+                    reducedSlope = slope;
             }
         }
-        return null;
+        return reducedSlope is { } reduced ? (reduced, true) : null;
     }
 
     private static (int Rules, int Score)[] EdgeVotes(Raster raster, bool vertical, CancellationToken token)
