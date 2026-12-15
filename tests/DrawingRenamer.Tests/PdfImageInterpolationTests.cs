@@ -35,7 +35,7 @@ public sealed class PdfImageInterpolationTests
         if (interpolate) Assert.Equal(source.ToArray(), output.ToArray());
     }
 
-    private static MemoryStream Document(bool interpolate)
+    internal static MemoryStream Document(bool interpolate, bool nested = true)
     {
         var objects = new Dictionary<int, IToken>
         {
@@ -45,7 +45,7 @@ public sealed class PdfImageInterpolationTests
             [3] = Dictionary(("Type", NameToken.Page), ("Parent", Reference(2)),
                 ("MediaBox", new ArrayToken(new[] { 0, 0, 595, 842 }.Select(value => (IToken)new NumericToken(value)).ToArray())),
                 ("Contents", Reference(4)), ("Annots", new ArrayToken([Reference(9)])),
-                ("Resources", Dictionary(("XObject", Dictionary(("Scan", Reference(5))))))),
+                ("Resources", Dictionary(("XObject", Dictionary(("Scan", Reference(nested ? 5 : 6))))))),
             [4] = Stream(Dictionary(), "q 500 0 0 700 20 20 cm /Scan Do Q\n% /Interpolate false\n"),
             [5] = Stream(Dictionary(("Type", NameToken.Xobject), ("Subtype", NameToken.Form),
                 ("BBox", new ArrayToken(new[] { 0, 0, 1, 1 }.Select(value => (IToken)new NumericToken(value)).ToArray())),

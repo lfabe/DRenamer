@@ -576,19 +576,53 @@ public sealed class PdfRenderer
             try
             {
                 var flags = 0x800 | (annotations ? 1 : 0);
-                if (rasterDpi == 0) Native.FPDF_RenderPage(dc, sheet, x, y, width, height, turn, flags);
-                else
+                if (rasterDpi is not (0 or 150 or 300 or 600)) throw new ArgumentOutOfRangeException(nameof(rasterDpi));
+                var pixels = ScanPixels(sheet);
+                var pw = Native.FPDF_GetPageWidthF(sheet);
+                var ph = Native.FPDF_GetPageHeightF(sheet);
+                var outputPixels = rasterDpi == 0 ? (double)width * height : pw * ph * rasterDpi * rasterDpi / (72d * 72);
+                if (rasterDpi != 0 && outputPixels > 80000000)
+                    throw new InvalidDataException("Слишком большой лист для выбранного DPI. Уменьшите разрешение.");
+
+                if (rasterDpi == 0 && pixels == 0)
+                    Native.FPDF_RenderPage(dc, sheet, x, y, width, height, turn, flags);
+                else if (pixels > 0 && outputPixels >= 8d * pixels && Native.FPDF_GetSecurityHandlerRevision(document) < 0)
                 {
-                    if (rasterDpi is not (150 or 300 or 600)) throw new ArgumentOutOfRangeException(nameof(rasterDpi));
-                    var pw = Native.FPDF_GetPageWidthF(sheet);
-                    var ph = Native.FPDF_GetPageHeightF(sheet);
+                    // PDFium stops automatic bilinear interpolation at an eightfold increase in pixel count.
+                    using var copy = new MemoryStream();
+                    CreatePdf(copy, target => ImportPage(target, document, number - 1, 0, 0), interpolate: true);
+                    LoadDocument(copy, single =>
+                    {
+                        var enlarged = Native.FPDF_LoadPage(single, 0);
+                        if (enlarged == IntPtr.Zero) throw new InvalidDataException("Не удалось открыть копию листа для печати.");
+                        try { PrintRaster(single, 1, enlarged); }
+                        finally { Native.FPDF_ClosePage(enlarged); }
+                        return true;
+                    });
+                }
+                else PrintRaster(document, number, sheet);
+
+                void PrintRaster(IntPtr source, int pageNumber, IntPtr page)
+                {
+                    if (rasterDpi == 0)
+                    {
+                        PrintScan(dc, page, x, y, width, height, turn, flags, token);
+                        return;
+                    }
                     var edge = (int)Math.Ceiling(Math.Max(pw, ph) * rasterDpi / 72);
-                    if (pw * ph * rasterDpi * rasterDpi / (72d * 72) > 80000000)
-                        throw new InvalidDataException("Слишком большой лист для выбранного DPI. Уменьшите разрешение.");
-                    var raster = RenderPage(document, number, Area.Full, edge, token, turn, flags);
+                    var raster = RenderPage(source, pageNumber, Area.Full, edge, token, turn, flags);
                     var info = new Native.BitmapInfo(40, raster.Width, -raster.Height, 1, 32, 0, 0, 0, 0, 0, 0);
-                    if (Native.StretchDIBits(dc, x, y, width, height, 0, 0, raster.Width, raster.Height,
-                        raster.Pixels, ref info, 0, 0x00cc0020) <= 0) throw new IOException("Не удалось передать изображение принтеру.");
+                    var state = Native.SaveDC(dc);
+                    if (state == 0) throw new IOException("Не удалось сохранить параметры печати.");
+                    try
+                    {
+                        // The default BLACKONWHITE stretch combines adjacent pixels with a bitwise AND.
+                        const int halftone = 4;
+                        if (Native.SetStretchBltMode(dc, halftone) != 0) Native.SetBrushOrgEx(dc, 0, 0, IntPtr.Zero);
+                        if (Native.StretchDIBits(dc, x, y, width, height, 0, 0, raster.Width, raster.Height,
+                            raster.Pixels, ref info, 0, 0x00cc0020) <= 0) throw new IOException("Не удалось передать изображение принтеру.");
+                    }
+                    finally { Native.RestoreDC(dc, state); }
                 }
             }
             finally { Native.FPDF_ClosePage(sheet); }
@@ -597,8 +631,67 @@ public sealed class PdfRenderer
         }, token);
     }
 
+    private static long ScanPixels(IntPtr page)
+    {
+        const int image = 3;
+        var area = Native.FPDF_GetPageWidthF(page) * Native.FPDF_GetPageHeightF(page);
+        var count = Native.FPDFPage_CountObjects(page);
+        for (var i = 0; i < count; i++)
+        {
+            var item = Native.FPDFPage_GetObject(page, i);
+            if (Native.FPDFPageObj_GetType(item) == image &&
+                Native.FPDFPageObj_GetBounds(item, out var left, out var bottom, out var right, out var top) != 0 &&
+                (right - left) * (top - bottom) >= area / 2 &&
+                Native.FPDFImageObj_GetImagePixelSize(item, out var width, out var height) != 0)
+                return (long)width * height;
+        }
+        return 0;
+    }
+
+    private static void PrintScan(IntPtr dc, IntPtr page, int x, int y, int width, int height,
+        int turn, int flags, CancellationToken token)
+    {
+        // Render only the visible part of a poster tile, in printer pixels. Bound each band to 32 MiB.
+        var clip = Native.GetClipBox(dc, out var rect);
+        if (clip == 1) return;
+        var left = clip == 0 ? x : Math.Max(x, rect.Left);
+        var top = clip == 0 ? y : Math.Max(y, rect.Top);
+        var right = Math.Min(checked(x + width), clip == 0 ? int.MaxValue : rect.Right);
+        var bottom = Math.Min(checked(y + height), clip == 0 ? int.MaxValue : rect.Bottom);
+        if (right <= left || bottom <= top) return;
+        var w = right - left;
+        var rows = Math.Max(1, 8 * 1024 * 1024 / w);
+        while (top < bottom)
+        {
+            token.ThrowIfCancellationRequested();
+            var h = Math.Min(rows, bottom - top);
+            var bitmap = Native.FPDFBitmap_Create(w, h, 0);
+            if (bitmap == IntPtr.Zero) throw new InvalidOperationException("PDFium не выделил память для печати.");
+            try
+            {
+                Native.FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xffffffff);
+                Native.FPDF_RenderPageBitmap(bitmap, page, x - left, y - top, width, height, turn, flags);
+                var info = new Native.BitmapInfo(40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0);
+                if (Native.StretchDIBits(dc, left, top, w, h, 0, 0, w, h,
+                    Native.FPDFBitmap_GetBuffer(bitmap), ref info, 0, 0x00cc0020) <= 0)
+                    throw new IOException("Не удалось передать изображение принтеру.");
+            }
+            finally { Native.FPDFBitmap_Destroy(bitmap); }
+            top += h;
+        }
+    }
+
     private static class Native
     {
+        [StructLayout(LayoutKind.Sequential)]
+        internal record struct Rect(int Left, int Top, int Right, int Bottom);
+        [DllImport("gdi32.dll")] internal static extern int GetClipBox(IntPtr dc, out Rect rect);
+        [DllImport("gdi32.dll")] internal static extern int SaveDC(IntPtr dc);
+        [DllImport("gdi32.dll")] internal static extern bool RestoreDC(IntPtr dc, int state);
+        [DllImport("gdi32.dll")] internal static extern int SetStretchBltMode(IntPtr dc, int mode);
+        [DllImport("gdi32.dll")] internal static extern bool SetBrushOrgEx(IntPtr dc, int x, int y, IntPtr previous);
+        [DllImport("gdi32.dll")] internal static extern int StretchDIBits(IntPtr dc, int x, int y, int w, int h,
+            int sx, int sy, int sw, int sh, IntPtr bits, ref BitmapInfo info, uint usage, uint operation);
         [StructLayout(LayoutKind.Sequential)]
         internal record struct BitmapInfo(uint Size, int Width, int Height, ushort Planes, ushort Bits,
             uint Compression, uint ImageSize, int XResolution, int YResolution, uint Colors, uint Important);
@@ -629,6 +722,11 @@ public sealed class PdfRenderer
         [DllImport(Dll)] public static extern int FPDF_GetPageCount(IntPtr document);
         [DllImport(Dll)] public static extern IntPtr FPDF_LoadPage(IntPtr document, int index);
         [DllImport(Dll)] public static extern void FPDF_ClosePage(IntPtr page);
+        [DllImport(Dll)] public static extern int FPDFPage_CountObjects(IntPtr page);
+        [DllImport(Dll)] public static extern IntPtr FPDFPage_GetObject(IntPtr page, int index);
+        [DllImport(Dll)] public static extern int FPDFPageObj_GetType(IntPtr item);
+        [DllImport(Dll)] public static extern int FPDFImageObj_GetImagePixelSize(IntPtr item, out uint width, out uint height);
+        [DllImport(Dll)] public static extern int FPDFPageObj_GetBounds(IntPtr item, out float left, out float bottom, out float right, out float top);
         [DllImport(Dll)] public static extern int FPDFPage_Flatten(IntPtr page, int flags);
         [DllImport(Dll)] public static extern int FPDFPage_GetAnnotCount(IntPtr page);
         [DllImport(Dll)] public static extern IntPtr FPDFPage_GetAnnot(IntPtr page, int index);

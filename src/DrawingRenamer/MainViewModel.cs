@@ -793,6 +793,7 @@ public sealed partial class MainViewModel : ObservableObject
         var edits = new Dictionary<int, PageAlignment>();
         var cropped = 0;
         var recovered = 0;
+        var inferredFormats = new HashSet<string>();
         try
         {
             using var input = File.OpenRead(path);
@@ -814,7 +815,8 @@ public sealed partial class MainViewModel : ObservableObject
                     var crop = renderer.FindPageCrop(input, number, turn, alignment, stamp, token, horizontalPages.Contains(number));
                     if (crop is null || crop.HasOutsideInk && !crop.RequiresReview) continue;
                     edits[number] = alignment with { Crop = crop };
-                    if (crop.RequiresReview) recovered++;
+                    if (crop.FormatInferred) inferredFormats.Add(crop.Format);
+                    else if (crop.RequiresReview) recovered++;
                     cropped++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
@@ -831,6 +833,7 @@ public sealed partial class MainViewModel : ObservableObject
         var review = result.PageCount - cropped;
         log?.Info("ScanPreparation", $"Prepared. Source={path}; Cropped={cropped}; Review={review}");
         return (edits, $"Автоподготовка · Предложена обрезка листов: {cropped} · Проверьте обрезку вручную: {review}. " +
+            (inferredFormats.Count > 0 ? $"По рамке определён формат {string.Join(", ", inferredFormats)}. Он крупнее страницы PDF. " : "") +
             (recovered > 0 ? $"Восстановленные рамки: {recovered}. Проверьте стороны и формат перед подтверждением. " : "") +
             "Проверьте контур и графы. Обрезка применится после подтверждения и сохранится при переименовании или объединении.");
     }

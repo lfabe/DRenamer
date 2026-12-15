@@ -32,6 +32,26 @@ public sealed class PdfPrintFormTests
     {
         using var input = Document();
         var original = input.ToArray();
+        Check(PrintToBitmap(input, dpi, annotations), annotations);
+        Assert.Equal(original, input.ToArray());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(150)]
+    public void EnlargedScanHasSmoothTransitionsAndKeepsTheOriginalFile(int dpi)
+    {
+        using var input = PdfImageInterpolationTests.Document(false, nested: false);
+        var original = input.ToArray();
+        var pixels = PrintToBitmap(input, dpi, false);
+        // A 2x2 source enlarged without interpolation has only four shades.
+        var shades = Enumerable.Range(30, 120).Select(x => pixels[(100 * 200 + x) * 4]).Distinct().ToArray();
+        Assert.True(shades.Length > 30, $"Unexpected shades: {string.Join(',', shades)}");
+        Assert.Equal(original, input.ToArray());
+    }
+
+    private static byte[] PrintToBitmap(Stream input, int dpi, bool annotations)
+    {
         var dc = CreateCompatibleDC(IntPtr.Zero);
         Assert.NotEqual(IntPtr.Zero, dc);
         var info = new BitmapInfo(40, 200, -200, 1, 32, 0, 0, 0, 0, 0, 0);
@@ -45,8 +65,7 @@ public sealed class PdfPrintFormTests
             new PdfRenderer().PrintPage(input, 1, dc, 0, 0, 200, 200, default, annotations: annotations, rasterDpi: dpi);
             GdiFlush();
             Marshal.Copy(bits, pixels, 0, pixels.Length);
-            Check(pixels, annotations);
-            Assert.Equal(original, input.ToArray());
+            return pixels;
         }
         finally
         {

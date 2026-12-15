@@ -1207,6 +1207,56 @@ public sealed class RecognitionTests : IDisposable
             PageAlignments = new Dictionary<int, PageAlignment> { [1] = new(2.5, 1) }
         };
 
+    private static Page ReducedDrawing(int paperWidth, int paperHeight, bool topBinding)
+    {
+        var (width, height) = paperWidth > paperHeight ? (842, 595) : (595, 842);
+        var scale = .96 * width / paperWidth;
+        var x = (width - paperWidth * scale) / 2;
+        var y = (height - paperHeight * scale) / 2;
+        var left = topBinding ? 5 : 20;
+        var top = topBinding ? 20 : 5;
+        return new Page(width, height, 0, FormattableString.Invariant($"""
+            1 w {x:F3} {y:F3} {paperWidth * scale:F3} {paperHeight * scale:F3} re S
+            {x + left * scale:F3} {y + 5 * scale:F3} {(paperWidth - left - 5) * scale:F3} {(paperHeight - top - 5) * scale:F3} re S
+            """));
+    }
+
+    [Theory]
+    [InlineData(297, 420, false)]
+    [InlineData(420, 297, false)]
+    [InlineData(420, 297, true)]
+    [InlineData(420, 594, false)]
+    [InlineData(841, 594, false)]
+    [InlineData(841, 1189, false)]
+    public void CropInfersReducedDrawingFromFrameMarginsWithoutStamp(int width, int height, bool topBinding)
+    {
+        using var input = File.OpenRead(Pdf(ReducedDrawing(width, height, topBinding)));
+        var crop = Assert.IsType<PageCrop>(new PdfRenderer().FindPageCrop(input, 1, 0,
+            PageAlignment.Original, null, default, topBinding));
+        Assert.True(crop.FormatInferred);
+        Assert.True(crop.RequiresReview);
+        Assert.Equal((width, height, topBinding), (crop.WidthMm, crop.HeightMm, crop.Horizontal));
+        Assert.InRange(crop.Bounds.X, .018, .022);
+        Assert.InRange(crop.Bounds.Y, .017, .023);
+        Assert.InRange(crop.Bounds.Right, .978, .982);
+        Assert.InRange(crop.Bounds.Bottom, .977, .983);
+    }
+
+    [Theory]
+    [InlineData(297, 420)]
+    [InlineData(420, 297)]
+    public async Task ReducedDrawingRequiresReviewBeforeChangingPaperSize(int width, int height)
+    {
+        var row = new DocumentRow(Pdf(ReducedDrawing(width, height, false)));
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { AutoPrepareScans = true, OcrEnabled = false };
+        model.Rows.Add(row);
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Equal("А3", Assert.Single(row.PendingPageCrops).Value.Format);
+        Assert.Contains("по рамке", row.Diagnostic, StringComparison.OrdinalIgnoreCase);
+        Assert.False(row.PageAlignments.TryGetValue(1, out var edit) && edit.Crop is not null);
+        Assert.False(row.Confirmed);
+    }
+
     [Fact]
     public void CropUsesTheInnerDrawingFrameAndReportsMarksOutsidePaper()
     {
@@ -1218,6 +1268,7 @@ public sealed class RecognitionTests : IDisposable
         using var input = File.OpenRead(path);
         var crop = Assert.IsType<PageCrop>(new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default));
         Assert.Equal(("А4", 210, 297), (crop.Format, crop.WidthMm, crop.HeightMm));
+        Assert.False(crop.FormatInferred);
         Assert.InRange(crop.Bounds.X * 650, 27, 33);
         Assert.InRange(crop.Bounds.Y * 900, 23, 29);
         Assert.InRange(crop.Bounds.Width * 650, 587, 593);

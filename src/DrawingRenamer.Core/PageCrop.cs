@@ -3,6 +3,7 @@ namespace DrawingRenamer;
 public sealed record PageCrop(string Format, int WidthMm, int HeightMm, Area Bounds, int Turns, bool HasOutsideInk)
 {
     public bool RequiresReview { get; init; }
+    public bool FormatInferred { get; init; }
     public bool Horizontal { get; init; }
     internal const double PointsPerMm = 72d / 25.4;
 
@@ -89,6 +90,14 @@ internal static class DrawingFrameCrop
         }
         var bestScore = double.NegativeInfinity;
         PageCrop? best = null;
+        var leftMargin = horizontal ? 5 : 20;
+        var topMargin = horizontal ? 20 : 5;
+        // A scanner can fit a large drawing onto a smaller PDF page. Only reconsider the
+        // page size for cropping, never while estimating the angle used for OCR.
+        var larger = checkContent ? Formats.Take(4) // А0–А3
+            .Select(f => w > h ? new Format(f.Name, f.Height, f.Width) : f)
+            .Where(f => f.Width * PageCrop.PointsPerMm > widthPt * 1.3 &&
+                Math.Abs(Math.Log(f.Width * heightPt / (f.Height * widthPt))) < .04).ToArray() : [];
         foreach (var l in left)
         foreach (var r in right)
         foreach (var t in top)
@@ -100,10 +109,9 @@ internal static class DrawingFrameCrop
             if (frameW < .48 * w || frameH < .48 * h) continue;
             var widthMm = frameW * widthPt / w / PageCrop.PointsPerMm;
             var heightMm = frameH * heightPt / h / PageCrop.PointsPerMm;
-            var paper = ClosestFormat(widthMm, heightMm, recover, horizontal);
+            var inferred = LargerFormat(l.Position, r.Position, t.Position, b.Position);
+            var paper = inferred ?? ClosestFormat(widthMm, heightMm, recover, horizontal);
             if (paper is not { } format) continue;
-            var leftMargin = horizontal ? 5 : 20;
-            var topMargin = horizontal ? 20 : 5;
             var mmX = frameW / (format.Width - leftMargin - 5d);
             var mmY = frameH / (format.Height - topMargin - 5d);
             var bounds = new Area((l.Position - leftMargin * mmX) / w, (t.Position - topMargin * mmY) / h,
@@ -132,11 +140,54 @@ internal static class DrawingFrameCrop
                 (stampMatches ? 2.5 - 80 * stampError : 0) - (checkContent ? 80 : 20) * Math.Abs(Math.Log(mmX / mmY)) -
                 2 * (Math.Abs(Math.Log(format.Width * PageCrop.PointsPerMm / widthPt)) +
                 Math.Abs(Math.Log(format.Height * PageCrop.PointsPerMm / heightPt)));
-            if (score <= bestScore) continue;
+            // Confirmed margin spacing takes precedence over the scanner's PDF page size.
+            if (best?.FormatInferred == true && inferred is null) continue;
+            if (best?.FormatInferred == inferred.HasValue && score <= bestScore) continue;
             bestScore = score;
-            best = new(format.Name, format.Width, format.Height, bounds, turns, false) { RequiresReview = recover, Horizontal = horizontal };
+            best = new(format.Name, format.Width, format.Height, bounds, turns, false)
+                { RequiresReview = recover || inferred.HasValue, FormatInferred = inferred.HasValue, Horizontal = horizontal };
         }
         return best is null ? null : best with { HasOutsideInk = checkContent && ContainsOutsideInk(best.Bounds) };
+
+        Format? LargerFormat(int l, int r, int t, int b)
+        {
+            Format? nearest = null;
+            var bestMatches = 0;
+            var bestError = double.PositiveInfinity;
+            foreach (var size in larger)
+            {
+                var sx = (r - l) / (size.Width - leftMargin - 5d);
+                var sy = (b - t) / (size.Height - topMargin - 5d);
+                if (Math.Abs(Math.Log(sx / sy)) > .03 || sx * size.Width < .9 * w || sy * size.Height < .9 * h) continue;
+                var matches = 0;
+                var error = 0d;
+                Measure(left, l - leftMargin * sx);
+                Measure(right, r + 5 * sx);
+                Measure(top, t - topMargin * sy);
+                Measure(bottom, b + 5 * sy);
+                if (matches < 2) continue;
+                if (stamp is { IsValid: true } block)
+                {
+                    if (Math.Abs(block.Width * w / sx - 185) > 10 ||
+                        Math.Abs(block.Right * w - r) > 5 * sx || Math.Abs(block.Bottom * h - b) > 5 * sy) continue;
+                }
+                else if (matches < 3) continue;
+                if (matches < bestMatches || matches == bestMatches && error >= bestError) continue;
+                bestMatches = matches;
+                bestError = error;
+                nearest = size;
+
+                void Measure(Rule[] rules, double expected)
+                {
+                    var distance = double.PositiveInfinity;
+                    foreach (var rule in rules) distance = Math.Min(distance, Math.Abs(rule.Position - expected));
+                    if (distance > 3) return;
+                    matches++;
+                    error += distance;
+                }
+            }
+            return nearest;
+        }
 
         bool CutsDrawing(Area bounds)
         {
