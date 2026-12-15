@@ -23,6 +23,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] public partial bool SplitScanBatches { get; set; }
     [ObservableProperty] public partial bool AutoPrepareScans { get; set; }
     [ObservableProperty] public partial bool RequireName { get; set; }
+    [ObservableProperty] public partial bool CheckUpdatesOnStartup { get; set; } = true;
     [ObservableProperty] public partial DateTimeOffset? ScannerCreatedAfter { get; set; }
     public DateTimeOffset ScannerStartDate
     {
@@ -52,7 +53,8 @@ public sealed partial class MainViewModel : ObservableObject
         return WorkAsync(async () =>
         {
             var settings = new AppSettings(ThemeIndex, SeparatorInput, OcrEnabled, Languages, TemplatePath,
-                scannerInbox?.Folder, ScannerWatchEnabled, ScannerCreatedAfter, SplitScanBatches, AutoPrepareScans, RequireName);
+                scannerInbox?.Folder, ScannerWatchEnabled, ScannerCreatedAfter, SplitScanBatches, AutoPrepareScans, RequireName,
+                CheckUpdatesOnStartup);
             if (await SaveSettingsFileAsync(settings)) ReportSettings("Настройки сохранены.");
         });
     }
@@ -104,6 +106,7 @@ public sealed partial class MainViewModel : ObservableObject
         SplitScanBatches = settings.SplitScanBatches;
         AutoPrepareScans = settings.AutoPrepareScans;
         RequireName = settings.RequireName;
+        CheckUpdatesOnStartup = settings.CheckUpdatesOnStartup;
     }
 
     private async Task<bool> SaveSettingsFileAsync(AppSettings settings)
@@ -127,6 +130,7 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnOcrEnabledChanged(bool value) => SettingsMessage = "";
     partial void OnLanguagesChanged(string value) => SettingsMessage = "";
     partial void OnAutoPrepareScansChanged(bool value) => SettingsMessage = "";
+    partial void OnCheckUpdatesOnStartupChanged(bool value) => SettingsMessage = "";
     partial void OnRequireNameChanged(bool value)
     {
         SettingsMessage = "";

@@ -27,6 +27,9 @@ foreach ($file in $crtFiles) {
     }
 }
 
+# Both executables use the same self-contained win-x64 .NET runtime.
+dotnet publish "$PSScriptRoot/src/DrawingRenamer.Updater" -c Release -p:RestoreLockedMode=true -o $Output
+if ($LASTEXITCODE -ne 0) { throw 'Ошибка публикации модуля обновления.' }
 dotnet publish "$PSScriptRoot/src/DrawingRenamer" -c Release -p:RestoreLockedMode=true -o $Output
 if ($LASTEXITCODE -ne 0) { throw 'Ошибка публикации Drawing Renamer.' }
 
@@ -43,6 +46,7 @@ $licenseDocs = New-Item -ItemType Directory -Path (Join-Path $docs.FullName 'lic
 Copy-Item -LiteralPath "$PSScriptRoot/docs/licenses/README.md" -Destination $licenseDocs.FullName -Force
 
 $required = @('DrawingRenamer.exe', 'DrawingRenamer.pri', 'coreclr.dll', 'pdfium.dll',
+    'DrawingRenamer.Updater.exe', 'DrawingRenamer.Updater.dll', 'DrawingRenamer.Updater.runtimeconfig.json',
     'onnxruntime.dll', 'onnxruntime_providers_shared.dll',
     'ppocr/en_PP-OCRv5_rec_mobile.onnx', 'ppocr/eslav_PP-OCRv5_rec_mobile.onnx',
     'licenses/ppocr.txt', 'licenses/onnxruntime/LICENSE.txt', 'licenses/onnxruntime/ThirdPartyNotices.txt')
@@ -51,3 +55,9 @@ foreach ($file in $required) {
         throw "В публикации отсутствует $file."
     }
 }
+
+$root = (Resolve-Path -LiteralPath $Output).Path
+$files = Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object {
+    [IO.Path]::GetRelativePath($root, $_.FullName)
+}
+@($files + 'release-files.txt') | Sort-Object -Unique | Set-Content -LiteralPath (Join-Path $root 'release-files.txt') -Encoding utf8NoBOM

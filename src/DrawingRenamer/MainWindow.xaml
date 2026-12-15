@@ -42,11 +42,16 @@
                 <Button x:Name="PrintPdfButton" Content="Печать" Click="PrintPdf" IsEnabled="False"
                         ToolTipService.ToolTip="Выбрать принтер и параметры печати сохранённого PDF. Правки предпросмотра сначала сохраните переименованием."/>
                 <Button Content="Журнал" Click="ShowHistory"/>
+                <Button x:Name="UpdatesButton" Content="Обновления" Click="UpdatesClicked"
+                        AutomationProperties.LiveSetting="Polite"
+                        ToolTipService.ToolTip="Проверить обновления Drawing Renamer на GitHub"/>
                 <Button Content="Настройки">
                     <Button.Flyout>
                         <Flyout Placement="BottomEdgeAlignedRight">
                             <ContentControl x:Name="SettingsContainer" IsTabStop="False">
                             <StackPanel Spacing="10" MinWidth="260">
+                                <CheckBox Content="Проверять обновления при запуске"
+                                          IsChecked="{x:Bind ViewModel.CheckUpdatesOnStartup, Mode=TwoWay}"/>
                                 <ComboBox Header="Тема" SelectedIndex="{x:Bind ViewModel.ThemeIndex, Mode=TwoWay}">
                                     <ComboBoxItem Content="Системная"/><ComboBoxItem Content="Светлая"/>
                                     <ComboBoxItem Content="Тёмная"/>

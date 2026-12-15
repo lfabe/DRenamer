@@ -18,6 +18,7 @@ public sealed class SettingsTests : IDisposable
         first.SplitScanBatches = true;
         first.AutoPrepareScans = true;
         first.RequireName = true;
+        first.CheckUpdatesOnStartup = false;
         await first.SaveSettingsAsync();
         Assert.True(File.Exists(SettingsFile));
 
@@ -35,6 +36,7 @@ public sealed class SettingsTests : IDisposable
         Assert.True(restored.SplitScanBatches);
         Assert.True(restored.AutoPrepareScans);
         Assert.True(restored.RequireName);
+        Assert.False(restored.CheckUpdatesOnStartup);
         Assert.Contains("Saved template", (await restored.LoadRecognitionOptionsAsync()).Templates!.Select(t => t.Name));
     }
 
@@ -74,6 +76,7 @@ public sealed class SettingsTests : IDisposable
         model.ScannerWatchEnabled = true;
         model.AutoPrepareScans = true;
         model.RequireName = true;
+        model.CheckUpdatesOnStartup = false;
         await model.SaveSettingsAsync();
         model.SeparatorInput = "_уу";
         await model.ResetSettingsAsync();
@@ -127,6 +130,7 @@ public sealed class SettingsTests : IDisposable
         File.WriteAllText(SettingsFile, "{\"ThemeIndex\":99,\"Separator\":\"_уу\",\"Languages\":\"unknown\",\"OcrEnabled\":false}");
         var model = new MainViewModel(SettingsFile);
         await model.LoadSettingsAsync();
+        Assert.True(model.CheckUpdatesOnStartup);
         Assert.Equal(0, model.ThemeIndex);
         Assert.Equal("_", model.SeparatorInput);
         Assert.Equal("rus", model.Languages);
@@ -146,6 +150,7 @@ public sealed class SettingsTests : IDisposable
     {
         Assert.False(model.AutoPrepareScans);
         Assert.False(model.RequireName);
+        Assert.True(model.CheckUpdatesOnStartup);
         Assert.Equal(0, model.ThemeIndex);
         Assert.Equal("_", model.SeparatorInput);
         Assert.Null(model.SeparatorError);

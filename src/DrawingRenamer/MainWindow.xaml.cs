@@ -62,7 +62,7 @@ public sealed partial class MainWindow : Window
     private Windows.Foundation.Point queueDragStart;
     private uint queuePointerId;
     private DocumentRow[] draggedQueueRows = [];
-    private bool CanChangeDocuments => !closing && !ViewModel.Busy && !renaming && !choosingDocuments;
+    private bool CanChangeDocuments => !closing && !ViewModel.Busy && !renaming && !choosingDocuments && !installing;
     private int PreviewTurn => current?.PageRotations.GetValueOrDefault(page) ?? 0;
     private PageAlignment Alignment => current?.PageAlignments.GetValueOrDefault(page, PageAlignment.Original)
         ?? PageAlignment.Original;
@@ -118,6 +118,7 @@ public sealed partial class MainWindow : Window
                 {
                     settingsLoaded = true;
                     await ViewModel.LoadSettingsAsync();
+                    if (!closing) StartUpdates();
                 }
                 await RefreshDocumentsAsync();
             }
@@ -125,6 +126,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closing = true;
+            updateLifetime.Cancel();
             printWindow?.Close();
             scannerTimer.Stop();
             analysisTimer.Stop();
@@ -206,7 +208,7 @@ public sealed partial class MainWindow : Window
 
     private async void RefreshDocuments(object sender, RoutedEventArgs e) => await RefreshDocumentsAsync();
 
-    private Task RefreshDocumentsAsync() => closing || renaming || choosingDocuments
+    private Task RefreshDocumentsAsync() => closing || renaming || choosingDocuments || installing
         ? Task.CompletedTask : ViewModel.RefreshDocumentsAsync();
 
     private void UpdateCommands()
@@ -215,6 +217,7 @@ public sealed partial class MainWindow : Window
         var selectedFile = Documents.SelectedItem is DocumentRow { IsFile: true };
         OpenPdfButton.IsEnabled = available && selectedFile;
         PrintPdfButton.IsEnabled = available && selectedFile && printWindow is null;
+        UpdatesButton.IsEnabled = available && printWindow is null && !checkingUpdates && cropSearch is null;
         AddFilesButton.IsEnabled = available;
         AddFolderButton.IsEnabled = available;
         RecursiveCheckBox.IsEnabled = available;
