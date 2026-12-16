@@ -14,8 +14,27 @@ public sealed partial class DocumentRow : ObservableObject
     public string Designation
     {
         get;
-        set { if (SetProperty(ref field, DrawingAnalyzer.NormalizeDashes(value))) Edited(); }
+        set
+        {
+            if (!SetProperty(ref field, DrawingAnalyzer.NormalizeDashes(value))) return;
+            OnPropertyChanged(nameof(HasDesignation));
+            CheckDesignation();
+            Edited();
+        }
     } = "";
+    private IReadOnlyList<DesignationMask> masks = [];
+    public bool HasDesignation => !string.IsNullOrWhiteSpace(Designation);
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDesignationWarning))]
+    public partial string? DesignationWarning { get; private set; }
+    public bool HasDesignationWarning => DesignationWarning is not null;
+
+    internal void SetMasks(IReadOnlyList<DesignationMask> value)
+    {
+        masks = value;
+        CheckDesignation();
+    }
+    private void CheckDesignation() => DesignationWarning = DesignationMask.Warning(Designation, masks);
     public string DocumentName
     {
         get;

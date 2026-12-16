@@ -5,15 +5,17 @@ namespace DrawingRenamer;
 internal sealed record AppSettings(int ThemeIndex = 0, string Separator = "_", bool OcrEnabled = true,
     string Languages = "rus", string? TemplatePath = null, string? ScannerFolder = null, bool ScannerWatchEnabled = false,
     DateTimeOffset? ScannerCreatedAfter = null, bool SplitScanBatches = false, bool AutoPrepareScans = false,
-    bool RequireName = false, bool CheckUpdatesOnStartup = true);
+    bool RequireName = false, bool CheckUpdatesOnStartup = true,
+    bool CheckDesignations = false, DesignationMask[]? DesignationMasks = null);
 
 internal static class AppSettingsStore
 {
+    private const int MaxBytes = 64 * 1024;
     internal static AppSettings Load(string path)
     {
         if (!File.Exists(path)) return new();
         using var stream = File.OpenRead(path);
-        if (stream.Length > 64 * 1024) throw new InvalidDataException("Файл настроек слишком велик.");
+        if (stream.Length > MaxBytes) throw new InvalidDataException("Файл настроек слишком велик.");
         var settings = JsonSerializer.Deserialize<AppSettings>(stream) ?? new();
         return settings with
         {
@@ -30,7 +32,9 @@ internal static class AppSettingsStore
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+            var data = JsonSerializer.SerializeToUtf8Bytes(settings, new JsonSerializerOptions { WriteIndented = true });
+            if (data.Length > MaxBytes) throw new InvalidDataException("Файл настроек слишком велик. Уменьшите число шаблонов.");
+            File.WriteAllBytes(temporary, data);
             File.Move(temporary, path, overwrite: true);
         }
         finally

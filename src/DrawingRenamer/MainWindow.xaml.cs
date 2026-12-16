@@ -544,6 +544,69 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private DesignationMask? editingMask;
+
+    private void UseMaskExample(object sender, RoutedEventArgs e)
+    {
+        if (!CanChangeDocuments || sender is not MenuFlyoutItem { Tag: DocumentRow { HasDesignation: true } row }) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!CanChangeDocuments) return;
+            SettingsButton.Flyout.ShowAt(SettingsButton);
+            MaskExpander.IsExpanded = true;
+            SetMaskEditor(null, row.Designation);
+        });
+    }
+
+    private void SetMaskEditor(DesignationMask? mask, string example = "")
+    {
+        editingMask = mask;
+        FixedPrefix.IsChecked = mask?.FixedPrefix ?? false;
+        MaskExample.Text = mask?.Example ?? example;
+        ApplyMaskButton.Content = mask is null ? "Добавить" : "Изменить";
+        UpdateMaskPreview();
+        if (MaskExample.Text.Length > 0) MaskExample.Focus(FocusState.Programmatic);
+    }
+
+    private void EditMask(object sender, RoutedEventArgs e) => SetMaskEditor((DesignationMask)((Button)sender).Tag);
+    private void CancelMask(object sender, RoutedEventArgs e) => SetMaskEditor(null);
+    private void RemoveMask(object sender, RoutedEventArgs e)
+    {
+        var mask = (DesignationMask)((Button)sender).Tag;
+        ViewModel.DesignationMasks.Remove(mask);
+        if (editingMask == mask) SetMaskEditor(null);
+        else UpdateMaskPreview();
+    }
+
+    private void MaskExampleChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ApplyMaskButton is not null) UpdateMaskPreview();
+    }
+    private void PrefixChanged(object sender, RoutedEventArgs e) => UpdateMaskPreview();
+
+    private DesignationMask? UpdateMaskPreview()
+    {
+        var example = DrawingAnalyzer.NormalizeDashes(MaskExample.Text.Trim());
+        var error = DesignationMask.Error(example);
+        var mask = new DesignationMask(example, FixedPrefix.IsChecked == true);
+        if (error is null && ViewModel.DesignationMasks.Any(m => m != editingMask &&
+            m.FixedPrefix == mask.FixedPrefix && m.Pattern == mask.Pattern))
+            error = "Такой шаблон уже есть.";
+        MaskPreview.Text = example.Length == 0 ? "" : error ?? mask.Pattern;
+        ApplyMaskButton.IsEnabled = error is null;
+        return error is null ? mask : null;
+    }
+
+    private void ApplyMask(object sender, RoutedEventArgs e)
+    {
+        if (UpdateMaskPreview() is not { } mask) return;
+        if (editingMask is null) ViewModel.DesignationMasks.Add(mask);
+        else ViewModel.DesignationMasks[ViewModel.DesignationMasks.IndexOf(editingMask)] = mask;
+        ViewModel.CheckDesignations = true;
+        SetMaskEditor(null);
+        ViewModel.SettingsMessage = "Шаблон применён. Нажмите «Сохранить», чтобы использовать его при следующем запуске.";
+    }
+
     private async void SaveSettings(object sender, RoutedEventArgs e)
     {
         if (CanChangeDocuments) await ViewModel.SaveSettingsAsync();
@@ -551,7 +614,9 @@ public sealed partial class MainWindow : Window
 
     private async void ResetSettings(object sender, RoutedEventArgs e)
     {
-        if (CanChangeDocuments) await ViewModel.ResetSettingsAsync();
+        if (!CanChangeDocuments) return;
+        await ViewModel.ResetSettingsAsync();
+        SetMaskEditor(null);
     }
 
     private void UpdateScannerCutoff()

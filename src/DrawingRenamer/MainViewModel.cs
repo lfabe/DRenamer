@@ -16,6 +16,21 @@ public sealed partial class MainViewModel : ObservableObject
         this.log = log;
         analyzer = new(log);
         Renamer = new(Path.Combine(DataFolder, "history.json"), log);
+        Rows.CollectionChanged += (_, args) =>
+        {
+            if (args.NewItems is null) return;
+            foreach (DocumentRow row in args.NewItems) row.SetMasks(ActiveMasks);
+        };
+        DesignationMasks.CollectionChanged += (_, _) => RefreshDesignationWarnings();
+    }
+    [ObservableProperty] public partial bool CheckDesignations { get; set; }
+    public ObservableCollection<DesignationMask> DesignationMasks { get; } = [];
+    private IReadOnlyList<DesignationMask> ActiveMasks => CheckDesignations ? DesignationMasks : Array.Empty<DesignationMask>();
+    partial void OnCheckDesignationsChanged(bool value) => RefreshDesignationWarnings();
+    private void RefreshDesignationWarnings()
+    {
+        SettingsMessage = "";
+        foreach (var row in Rows) row.SetMasks(ActiveMasks);
     }
     [ObservableProperty] public partial int ThemeIndex { get; set; }
     [ObservableProperty] public partial string SettingsMessage { get; set; } = "";
@@ -54,7 +69,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             var settings = new AppSettings(ThemeIndex, SeparatorInput, OcrEnabled, Languages, TemplatePath,
                 scannerInbox?.Folder, ScannerWatchEnabled, ScannerCreatedAfter, SplitScanBatches, AutoPrepareScans, RequireName,
-                CheckUpdatesOnStartup);
+                CheckUpdatesOnStartup, CheckDesignations, DesignationMasks.ToArray());
             if (await SaveSettingsFileAsync(settings)) ReportSettings("Настройки сохранены.");
         });
     }
@@ -107,6 +122,10 @@ public sealed partial class MainViewModel : ObservableObject
         AutoPrepareScans = settings.AutoPrepareScans;
         RequireName = settings.RequireName;
         CheckUpdatesOnStartup = settings.CheckUpdatesOnStartup;
+        DesignationMasks.Clear();
+        foreach (var mask in settings.DesignationMasks ?? [])
+            if (mask is not null && DesignationMask.Error(mask.Example) is null) DesignationMasks.Add(mask);
+        CheckDesignations = settings.CheckDesignations;
     }
 
     private async Task<bool> SaveSettingsFileAsync(AppSettings settings)
@@ -116,6 +135,11 @@ public sealed partial class MainViewModel : ObservableObject
             await Task.Run(() => AppSettingsStore.Save(settingsPath, settings));
             log?.Info("Settings", $"Saved. Path={settingsPath}");
             return true;
+        }
+        catch (InvalidDataException ex)
+        {
+            ReportSettings($"Настройки не сохранены. {ex.Message}");
+            return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

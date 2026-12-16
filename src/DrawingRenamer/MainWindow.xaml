@@ -45,11 +45,12 @@
                 <Button x:Name="UpdatesButton" Content="Обновления" Click="UpdatesClicked"
                         AutomationProperties.LiveSetting="Polite"
                         ToolTipService.ToolTip="Проверить обновления Drawing Renamer на GitHub"/>
-                <Button Content="Настройки">
+                <Button x:Name="SettingsButton" Content="Настройки">
                     <Button.Flyout>
                         <Flyout Placement="BottomEdgeAlignedRight">
                             <ContentControl x:Name="SettingsContainer" IsTabStop="False">
-                            <StackPanel Spacing="10" MinWidth="260">
+                            <ScrollViewer MaxHeight="620" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Spacing="10" MinWidth="260" MaxWidth="340" Padding="0,0,12,0">
                                 <CheckBox Content="Проверять обновления при запуске"
                                           IsChecked="{x:Bind ViewModel.CheckUpdatesOnStartup, Mode=TwoWay}"/>
                                 <ComboBox Header="Тема" SelectedIndex="{x:Bind ViewModel.ThemeIndex, Mode=TwoWay}">
@@ -67,6 +68,41 @@
                                 </StackPanel>
                                 <CheckBox x:Name="RequireNameCheckBox" Content="Требовать наименование"
                                           DataContext="{x:Bind ViewModel}" IsChecked="{Binding RequireName, Mode=TwoWay}"/>
+                                <ToggleSwitch Header="Проверка формата обозначения" IsOn="{x:Bind ViewModel.CheckDesignations, Mode=TwoWay}"
+                                              OnContent="Включено" OffContent="Выключено"/>
+                                <Expander x:Name="MaskExpander" Header="Шаблоны обозначений" HorizontalAlignment="Stretch"
+                                          HorizontalContentAlignment="Stretch">
+                                    <StackPanel Spacing="6">
+                                        <ItemsControl ItemsSource="{x:Bind ViewModel.DesignationMasks}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="local:DesignationMask">
+                                                    <Grid ColumnSpacing="4" Margin="0,0,0,4">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                        <Button Tag="{x:Bind}" Click="EditMask" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                                ToolTipService.ToolTip="Изменить образец">
+                                                            <StackPanel>
+                                                                <TextBlock Text="{x:Bind Example}" TextTrimming="CharacterEllipsis"/>
+                                                                <TextBlock Text="{x:Bind Pattern}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis"/>
+                                                            </StackPanel>
+                                                        </Button>
+                                                        <Button Grid.Column="1" Content="×" Click="RemoveMask" Tag="{x:Bind}"
+                                                                ToolTipService.ToolTip="Удалить шаблон" AutomationProperties.Name="Удалить шаблон"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBox x:Name="MaskExample" Header="Образец обозначения" PlaceholderText="ПЭ.ВП-0711.130.06.100"
+                                                 TextChanged="MaskExampleChanged"/>
+                                        <CheckBox x:Name="FixedPrefix" Content="Закрепить начало до первой цифры" Click="PrefixChanged"/>
+                                        <TextBlock x:Name="MaskPreview" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                        <TextBlock Text="Б — буква кириллицы, Ц — цифра. Исполнение -01 и код вида КД необязательны."
+                                                   Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"/>
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Button x:Name="ApplyMaskButton" Content="Добавить" Click="ApplyMask" IsEnabled="False"/>
+                                            <Button Content="Отмена" Click="CancelMask"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Expander>
                                 <ToggleSwitch Header="Распознавание OCR" IsOn="{x:Bind ViewModel.OcrEnabled, Mode=TwoWay}"
                                               OnContent="Включено" OffContent="Выключено"/>
                                 <ComboBox Header="Языки OCR" SelectedIndex="{x:Bind ViewModel.LanguageIndex, Mode=TwoWay}">
@@ -103,6 +139,7 @@
                                 <TextBlock Text="{x:Bind ViewModel.SettingsMessage, Mode=OneWay}" TextWrapping="Wrap"
                                            MaxWidth="340" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
+                            </ScrollViewer>
                             </ContentControl>
                         </Flyout>
                     </Button.Flyout>
@@ -246,11 +283,14 @@
                         <ListView.ItemTemplate>
                             <DataTemplate x:DataType="local:DocumentRow">
                                 <Grid ColumnSpacing="8" MinHeight="44" Padding="12,0" Background="Transparent" DoubleTapped="OpenPdfByDoubleTap"
-                                      AutomationProperties.Name="{x:Bind OriginalName, Mode=OneWay}">
+                                      AutomationProperties.Name="{x:Bind OriginalName, Mode=OneWay}"
+                                      ToolTipService.ToolTip="{x:Bind DesignationWarning, Mode=OneWay}">
                                     <Grid.ContextFlyout>
                                         <MenuFlyout>
                                             <MenuFlyoutItem Text="Открыть" Tag="{x:Bind}" Click="OpenPdf" Visibility="{x:Bind IsFile}"/>
                                             <MenuFlyoutItem Text="Распознать" Tag="{x:Bind}" Click="AnalyzeDocumentFromMenu" Visibility="{x:Bind IsFile}"/>
+                                            <MenuFlyoutItem Text="Использовать обозначение как образец" Tag="{x:Bind}" Click="UseMaskExample"
+                                                            Visibility="{x:Bind IsFile}" IsEnabled="{x:Bind HasDesignation, Mode=OneWay}"/>
                                             <MenuFlyoutItem Text="Разбить" Tag="{x:Bind}" Click="SplitFromMenu" Visibility="{x:Bind IsFile}"/>
                                             <MenuFlyoutItem Text="Убрать из группы" Tag="{x:Bind}" Click="DetachMergePage"
                                                             Visibility="{x:Bind InMergeProposal, Mode=OneWay}"/>
@@ -266,6 +306,8 @@
                                         <ColumnDefinition Width="{Binding Width5, Source={StaticResource FileQueueColumns}}"/>
                                         <ColumnDefinition Width="{Binding Width6, Source={StaticResource FileQueueColumns}}"/>
                                     </Grid.ColumnDefinitions>
+                                    <Border Grid.ColumnSpan="7" Background="#38FF9800" BorderBrush="#E58A11" BorderThickness="3,0,0,0"
+                                            IsHitTestVisible="False" Visibility="{x:Bind HasDesignationWarning, Mode=OneWay}"/>
                                     <Border Grid.ColumnSpan="7" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
                                             BorderThickness="1" CornerRadius="4" IsHitTestVisible="False"
                                             Visibility="{x:Bind IsQueueDropTarget, Mode=OneWay}"/>
@@ -431,6 +473,9 @@
                             <TextBox Header="Обозначение" Text="{Binding Designation, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextChanging="NormalizeFieldDashes" LostFocus="MergeFieldsChanged"/>
                             <TextBox Grid.Column="1" Header="Наименование" Text="{Binding DocumentName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" TextChanging="NormalizeFieldDashes" LostFocus="MergeFieldsChanged"/>
                         </Grid>
+                        <TextBlock Text="{Binding DesignationWarning, Mode=OneWay}" TextWrapping="Wrap"
+                                   Visibility="{Binding HasDesignationWarning, Mode=OneWay}"
+                                   Foreground="{ThemeResource SystemFillColorCautionBrush}" AutomationProperties.LiveSetting="Polite"/>
                         <TextBox x:Name="SheetNumberInput" Header="Номер листа" Width="120" HorizontalAlignment="Left"
                                  Text="{Binding SheetNumberText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                  LostFocus="MergeFieldsChanged" Visibility="Collapsed"/>
