@@ -730,10 +730,15 @@ public sealed partial class MainViewModel : ObservableObject
                     var result = await Task.Run(() => analyzer.Analyze(row.Source,
                         options with { ReadSheetNumber = true, DetectPageAlignment = true,
                             SavedPageAlignments = savedPageAlignments }, operation.Token));
-                    (Dictionary<int, PageAlignment> Edits, string Message)? prepared =
-                        prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null ? await Task.Run(() =>
-                        PrepareScanPages(row.Source, result, row.SourceHash is null || row.SourceHash == result.SourceHash
-                            ? row.HorizontalCropPages.ToHashSet() : [], operation.Token), operation.Token) : null;
+                    (Dictionary<int, PageAlignment> Edits, string Message)? prepared = null;
+                    if (prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null)
+                    {
+                        var sameSource = row.SourceHash is null || row.SourceHash == result.SourceHash;
+                        var horizontal = sameSource ? row.HorizontalCropPages.ToHashSet() : [];
+                        var rotations = sameSource ? new Dictionary<int, int>(row.PageRotations) : [];
+                        prepared = await Task.Run(() => PrepareScanPages(row.Source, result, horizontal, rotations,
+                            operation.Token), operation.Token);
+                    }
                     operation.Token.ThrowIfCancellationRequested();
                     if (requireReview && result.Status == RecognitionStatus.Ready)
                         result = result with { Status = RecognitionStatus.Review, Diagnostic = "Проверьте обе графы и подтвердите значения." };
@@ -791,12 +796,16 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    private (Dictionary<int, PageAlignment> Edits, string Message) PrepareScanPages(
-        string path, RecognitionResult result, IReadOnlySet<int> horizontalPages, CancellationToken token)
+    internal (Dictionary<int, PageAlignment> Edits, string Message) PrepareScanPages(
+        string path, RecognitionResult result, IReadOnlySet<int> horizontalPages,
+        IReadOnlyDictionary<int, int> rotations, CancellationToken token)
     {
         var edits = new Dictionary<int, PageAlignment>();
         var cropped = 0;
         var recovered = 0;
+        var outside = new List<int>();
+        var unaligned = new List<int>();
+        var ambiguous = new List<int>();
         var inferredFormats = new HashSet<string>();
         try
         {
@@ -807,20 +816,27 @@ public sealed partial class MainViewModel : ObservableObject
             for (var number = 1; number <= result.PageCount; number++)
             {
                 token.ThrowIfCancellationRequested();
-                if (result.PageAlignments?.TryGetValue(number, out var alignment) != true) continue;
+                var alignment = PageAlignment.Original;
+                var missingAngle = result.PageAlignments?.TryGetValue(number, out alignment) != true;
+                if (missingAngle) alignment = PageAlignment.Original;
                 var candidates = result.Candidates.Where(candidate => candidate.Page == number).ToArray();
                 var turns = candidates.Select(candidate => candidate.Turn).Distinct().ToArray();
-                if (turns.Length > 1) continue;
-                var turn = turns.Length == 0 ? result.PageTurns?.GetValueOrDefault(number) ?? 0 : turns[0];
-                var stamp = candidates.FirstOrDefault()?.Regions.TitleBlock;
-                if (alignment.Angle != 0) edits[number] = alignment;
+                var previewTurn = rotations.GetValueOrDefault(number);
+                var turn = turns.Length == 1 ? turns[0] : result.PageTurns?.GetValueOrDefault(number, previewTurn) ?? previewTurn;
+                var stamp = candidates.FirstOrDefault(candidate => candidate.Turn == turn)?.Regions.TitleBlock;
+                if (alignment.Angle != 0 && turns.Length <= 1) edits[number] = alignment;
                 try
                 {
                     var crop = renderer.FindPageCrop(input, number, turn, alignment, stamp, token, horizontalPages.Contains(number));
-                    if (crop is null || crop.HasOutsideInk && !crop.RequiresReview) continue;
-                    edits[number] = alignment with { Crop = crop };
+                    if (crop is null) continue;
                     if (crop.FormatInferred) inferredFormats.Add(crop.Format);
                     else if (crop.RequiresReview) recovered++;
+                    if (crop.HasOutsideInk) outside.Add(number);
+                    if (missingAngle) unaligned.Add(number);
+                    if (turns.Length > 1) ambiguous.Add(number);
+                    if (crop.HasOutsideInk || missingAngle || turns.Length > 1)
+                        crop = crop with { RequiresReview = true };
+                    edits[number] = alignment with { Crop = crop };
                     cropped++;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
@@ -837,6 +853,9 @@ public sealed partial class MainViewModel : ObservableObject
         var review = result.PageCount - cropped;
         log?.Info("ScanPreparation", $"Prepared. Source={path}; Cropped={cropped}; Review={review}");
         return (edits, $"Автоподготовка · Предложена обрезка листов: {cropped} · Проверьте обрезку вручную: {review}. " +
+            (outside.Count > 0 ? $"За границей обрезки есть отметки на листах {string.Join(", ", outside)}. " : "") +
+            (unaligned.Count > 0 ? $"Наклон не определён на листах {string.Join(", ", unaligned)}. Контур найден без выравнивания. " : "") +
+            (ambiguous.Count > 0 ? $"Проверьте ориентацию листов {string.Join(", ", ambiguous)}. " : "") +
             (inferredFormats.Count > 0 ? $"По рамке определён формат {string.Join(", ", inferredFormats)}. Он крупнее страницы PDF. " : "") +
             (recovered > 0 ? $"Восстановленные рамки: {recovered}. Проверьте стороны и формат перед подтверждением. " : "") +
             "Проверьте контур и графы. Обрезка применится после подтверждения и сохранится при переименовании или объединении.");

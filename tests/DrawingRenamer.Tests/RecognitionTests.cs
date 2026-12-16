@@ -1519,7 +1519,7 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Fact]
-    public async Task ScannerLeavesUnsafeCropForManualReview()
+    public async Task ScannerShowsOutsideMarksWarningWithoutApplyingCrop()
     {
         var inbox = Directory.CreateDirectory(Path.Combine(folder, "scanner")).FullName;
         var source = Path.Combine(inbox, "scan.pdf");
@@ -1532,15 +1532,43 @@ public sealed class RecognitionTests : IDisposable
             OcrEnabled = false, ScannerWatchEnabled = true, AutoPrepareScans = true,
             ScannerCreatedAfter = DateTimeOffset.MinValue
         };
+        var hash = RenameService.Hash(source);
         model.SetScannerFolder(inbox);
         await model.CheckScannerFolderAsync(() => true);
         await model.CheckScannerFolderAsync(() => true);
 
         var row = Assert.Single(model.Rows);
         Assert.DoesNotContain(row.PageAlignments.Values, alignment => alignment.Crop is not null);
-        Assert.Empty(row.PendingPageCrops);
-        Assert.Contains("вручную: 1", row.Diagnostic);
+        var crop = Assert.Single(row.PendingPageCrops).Value;
+        Assert.True(crop.HasOutsideInk);
+        Assert.True(crop.RequiresReview);
+        Assert.Contains("За границей обрезки есть отметки на листах 1", row.Diagnostic);
+        Assert.Equal(hash, RenameService.Hash(source));
         Assert.False(row.Confirmed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AutomaticCropUsesPreviewGeometryWhenAngleOrOrientationIsUncertain(bool ambiguous)
+    {
+        var path = Pdf(new Page(650, 900, 0, "1.4 w 86.19 38.31 519.76 821.38 re S"));
+        var model = new MainViewModel(Path.Combine(folder, "settings.json"));
+        var candidate = new DrawingAnalyzer().Analyze(Pdf(Sheet(595, 842, 0)), new(false), default).Candidates.Single();
+        var result = new RecognitionResult(RecognitionStatus.Review, 1,
+            ambiguous ? [candidate with { Turn = 1 }, candidate with { Turn = 3 }] : [], "")
+        {
+            SourceHash = RenameService.Hash(path),
+            PageAlignments = ambiguous ? new Dictionary<int, PageAlignment> { [1] = PageAlignment.Original } : null
+        };
+        var (edits, message) = model.PrepareScanPages(path, result, new HashSet<int>(), new Dictionary<int, int>(), default);
+        var crop = Assert.IsType<PageCrop>(Assert.Single(edits).Value.Crop);
+        Assert.True(crop.RequiresReview);
+        Assert.Equal(0, crop.Turns);
+        Assert.Contains(ambiguous ? "ориентацию листов 1" : "Наклон не определён на листах 1", message);
+        using var input = File.OpenRead(path);
+        var manual = new PdfRenderer().FindPageCrop(input, 1, 0, PageAlignment.Original, null, default);
+        Assert.Equal(manual!.Bounds, crop.Bounds);
     }
 
     [Fact]

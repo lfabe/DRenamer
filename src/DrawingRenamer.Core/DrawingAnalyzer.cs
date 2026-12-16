@@ -300,7 +300,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             _ => "Графы не распознаны. Выделите их на листе или введите данные."
         };
         if (pageAlignments is not null && pageAlignments.Count < pages)
-            diagnostic += " Основная рамка найдена не на всех листах. Автовыравнивание и обрезка этих листов недоступны.";
+            diagnostic += " Основная рамка найдена не на всех листах при оценке наклона. Проверьте обрезку на исходном изображении.";
         if (pageAlignments?.Values.Any(alignment => alignment.IsEstimated) == true)
             diagnostic += " Наклон определён по сохранившимся сторонам основной рамки. Проверьте выравнивание и обрезку; текст прочитан с исходного изображения.";
         pairs = pairs.Select(candidate =>

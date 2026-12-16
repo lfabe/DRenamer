@@ -1353,7 +1353,7 @@ public sealed partial class MainWindow : Window
         CropOverlays.Children.Clear();
         if (Alignment.Crop is not null) return;
         if (current?.PendingPageCrops.TryGetValue(page, out var crop) == true)
-            Draw(crop.Bounds.Rotate((4 - PreviewTurn) & 3), crop.RequiresReview ? Colors.DarkOrange : Colors.DodgerBlue, true, CropOverlays);
+            Draw(crop.Bounds.Rotate((4 - PreviewTurn) & 3), crop.RequiresReview || crop.HasOutsideInk ? Colors.DarkOrange : Colors.DodgerBlue, true, CropOverlays);
         var recognized = current?.SelectedCandidate;
         var fields = recognized?.Page == page ? recognized.Regions : null;
         if ((stamp ?? fields?.TitleBlock) is { } block) Draw(block, Colors.DodgerBlue, true);
