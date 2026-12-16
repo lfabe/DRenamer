@@ -1771,6 +1771,26 @@ public sealed class RecognitionTests : IDisposable
         Assert.Throws<ArgumentException>(() => analyzer.ReadRegions(path, 1, new(default, default), 0, new(useOcr), default));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManualReadFillsSelectedFieldsAndLeavesConfirmationToOperator(bool includeName)
+    {
+        var path = Pdf(Sheet(595, 842, 90));
+        var model = new MainViewModel(Path.Combine(folder, "settings.json")) { OcrEnabled = false };
+        var row = new DocumentRow(path);
+        model.Rows.Add(row);
+        var result = new DrawingAnalyzer().Analyze(path, new(false), default);
+        row.Apply(result);
+        var candidate = Assert.Single(result.Candidates);
+        var regions = candidate.Regions;
+        await model.ReadAsync(row, 1, new(regions.Designation, includeName ? regions.Name : default), candidate.Turn);
+        Assert.NotSame(candidate, row.SelectedCandidate);
+        Assert.Equal("ABCD.123456.001", row.Designation);
+        Assert.Equal(includeName ? "MAIN HOUSING" : "", row.DocumentName);
+        Assert.False(row.Confirmed);
+    }
+
     [Fact]
     public void SelectedDesignationCanBeReadFromAScanWithoutANameRegion()
     {
