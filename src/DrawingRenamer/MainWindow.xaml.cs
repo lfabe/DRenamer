@@ -544,6 +544,69 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private DesignationMask? editingMask;
+
+    private void UseMaskExample(object sender, RoutedEventArgs e)
+    {
+        if (!CanChangeDocuments || sender is not MenuFlyoutItem { Tag: DocumentRow { HasDesignation: true } row }) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!CanChangeDocuments) return;
+            SettingsButton.Flyout.ShowAt(SettingsButton);
+            MaskExpander.IsExpanded = true;
+            SetMaskEditor(null, row.Designation);
+        });
+    }
+
+    private void SetMaskEditor(DesignationMask? mask, string example = "")
+    {
+        editingMask = mask;
+        FixedPrefix.IsChecked = mask?.FixedPrefix ?? false;
+        MaskExample.Text = mask?.Example ?? example;
+        ApplyMaskButton.Content = mask is null ? "Добавить" : "Изменить";
+        UpdateMaskPreview();
+        if (MaskExample.Text.Length > 0) MaskExample.Focus(FocusState.Programmatic);
+    }
+
+    private void EditMask(object sender, RoutedEventArgs e) => SetMaskEditor((DesignationMask)((Button)sender).Tag);
+    private void CancelMask(object sender, RoutedEventArgs e) => SetMaskEditor(null);
+    private void RemoveMask(object sender, RoutedEventArgs e)
+    {
+        var mask = (DesignationMask)((Button)sender).Tag;
+        ViewModel.DesignationMasks.Remove(mask);
+        if (editingMask == mask) SetMaskEditor(null);
+        else UpdateMaskPreview();
+    }
+
+    private void MaskExampleChanged(object sender, TextChangedEventArgs e)
+    {
+        if (ApplyMaskButton is not null) UpdateMaskPreview();
+    }
+    private void PrefixChanged(object sender, RoutedEventArgs e) => UpdateMaskPreview();
+
+    private DesignationMask? UpdateMaskPreview()
+    {
+        var example = DrawingAnalyzer.NormalizeDashes(MaskExample.Text.Trim());
+        var error = DesignationMask.Error(example);
+        var mask = new DesignationMask(example, FixedPrefix.IsChecked == true);
+        if (error is null && ViewModel.DesignationMasks.Any(m => m != editingMask &&
+            m.FixedPrefix == mask.FixedPrefix && m.Pattern == mask.Pattern))
+            error = "Такой шаблон уже есть.";
+        MaskPreview.Text = example.Length == 0 ? "" : error ?? mask.Pattern;
+        ApplyMaskButton.IsEnabled = error is null;
+        return error is null ? mask : null;
+    }
+
+    private void ApplyMask(object sender, RoutedEventArgs e)
+    {
+        if (UpdateMaskPreview() is not { } mask) return;
+        if (editingMask is null) ViewModel.DesignationMasks.Add(mask);
+        else ViewModel.DesignationMasks[ViewModel.DesignationMasks.IndexOf(editingMask)] = mask;
+        ViewModel.CheckDesignations = true;
+        SetMaskEditor(null);
+        ViewModel.SettingsMessage = "Шаблон применён. Нажмите «Сохранить», чтобы использовать его при следующем запуске.";
+    }
+
     private async void SaveSettings(object sender, RoutedEventArgs e)
     {
         if (CanChangeDocuments) await ViewModel.SaveSettingsAsync();
@@ -551,7 +614,9 @@ public sealed partial class MainWindow : Window
 
     private async void ResetSettings(object sender, RoutedEventArgs e)
     {
-        if (CanChangeDocuments) await ViewModel.ResetSettingsAsync();
+        if (!CanChangeDocuments) return;
+        await ViewModel.ResetSettingsAsync();
+        SetMaskEditor(null);
     }
 
     private void UpdateScannerCutoff()
@@ -1237,17 +1302,20 @@ public sealed partial class MainWindow : Window
     private void ToggleRegions(object sender, RoutedEventArgs e)
     {
         var open = RegionActions.Visibility == Visibility.Collapsed;
-        ShowRegionActions(open);
-        if (!open && ManualRegionsNotice.IsOpen) StartManualRegionsButton.Focus(FocusState.Programmatic);
+        if (open) StartManualRegions(sender, e);
+        else
+        {
+            ShowRegionActions(false);
+            if (ManualRegionsNotice.IsOpen) StartManualRegionsButton.Focus(FocusState.Programmatic);
+        }
     }
 
     private void StartManualRegions(object sender, RoutedEventArgs e)
     {
-        if (current is not { } row) return;
+        if (current is null) return;
         ShowRegionActions(true);
-        var target = string.IsNullOrWhiteSpace(row.Designation) ? RegionTarget.Designation : RegionTarget.Name;
-        Mark(target);
-        (target == RegionTarget.Designation ? MarkDesignationButton : MarkNameButton).Focus(FocusState.Programmatic);
+        Mark(RegionTarget.Designation);
+        MarkDesignationButton.Focus(FocusState.Programmatic);
     }
 
     private void ShowRegionActions(bool open)
@@ -1306,33 +1374,40 @@ public sealed partial class MainWindow : Window
         PaintRegions();
     }
 
-    private void RegionReleased(object sender, PointerRoutedEventArgs e)
+    private async void RegionReleased(object sender, PointerRoutedEventArgs e)
     {
         if (dragStart is not { } start) return;
         var region = Area.Between(start, PointerPosition(e));
         dragStart = dragEnd = null;
         Sheet.ReleasePointerCapture(e.Pointer);
+        var read = false;
         if (region.Width * Sheet.Width > 5 && region.Height * Sheet.Height > 5)
         {
-            switch (marking)
-            {
-                case RegionTarget.Designation: designation = region; break;
-                case RegionTarget.Name: name = region; break;
-                case RegionTarget.Stamp: stamp = region; break;
-            }
-            var markedStamp = marking == RegionTarget.Stamp;
+            var target = marking;
             Mark(null);
-            RegionHint.Text = markedStamp ? "Рамка выделена."
-                : (designation.HasValue, name.HasValue) switch
-                {
-                    (true, true) => "Выделены обе графы. Нажмите «Прочитать графы».",
-                    (true, false) => "Нажмите «Прочитать графы». Если на листе есть наименование, его можно выделить дополнительно.",
-                    _ => "Выберите «Обозначение» и обведите графу."
-                };
+            switch (target)
+            {
+                case RegionTarget.Designation:
+                    if (designation.HasValue) name = null;
+                    designation = region;
+                    Mark(RegionTarget.Name);
+                    RegionHint.Text = "Обведите «Наименование» для автоматического чтения. Если его нет, нажмите «Прочитать графы».";
+                    break;
+                case RegionTarget.Name:
+                    name = region;
+                    read = designation.HasValue;
+                    if (!read) RegionHint.Text = "Выберите «Обозначение» и обведите графу.";
+                    break;
+                case RegionTarget.Stamp:
+                    stamp = region;
+                    RegionHint.Text = "Рамка выделена.";
+                    break;
+            }
         }
         UpdateCommands();
         PaintRegions();
         e.Handled = true;
+        if (read) await ReadRegionsAsync();
     }
 
     private void RegionCaptureLost(object sender, PointerRoutedEventArgs e)
@@ -1353,7 +1428,7 @@ public sealed partial class MainWindow : Window
         CropOverlays.Children.Clear();
         if (Alignment.Crop is not null) return;
         if (current?.PendingPageCrops.TryGetValue(page, out var crop) == true)
-            Draw(crop.Bounds.Rotate((4 - PreviewTurn) & 3), crop.RequiresReview ? Colors.DarkOrange : Colors.DodgerBlue, true, CropOverlays);
+            Draw(crop.Bounds.Rotate((4 - PreviewTurn) & 3), crop.RequiresReview || crop.HasOutsideInk ? Colors.DarkOrange : Colors.DodgerBlue, true, CropOverlays);
         var recognized = current?.SelectedCandidate;
         var fields = recognized?.Page == page ? recognized.Regions : null;
         if ((stamp ?? fields?.TitleBlock) is { } block) Draw(block, Colors.DodgerBlue, true);
@@ -1378,14 +1453,26 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void ReadRegions(object sender, RoutedEventArgs e)
+    private async void ReadRegions(object sender, RoutedEventArgs e) => await ReadRegionsAsync();
+
+    private async Task ReadRegionsAsync()
     {
         if (!CanChangeDocuments || current is not { } row || designation is not { } first) return;
         var number = page;
         var selected = row.SelectedCandidate;
+        var previousTurn = PreviewTurn;
+        Mark(null);
         await ViewModel.ReadAsync(row, number, new(first, name ?? default), RegionTurn);
-        if (current == row && page == number && !ReferenceEquals(selected, row.SelectedCandidate))
-            await SelectPageAsync(number);
+        if (closing || current != row || page != number || ReferenceEquals(selected, row.SelectedCandidate)) return;
+        // Keep the zoom and manual rectangles for corrections and template export.
+        if (previousTurn != PreviewTurn)
+        {
+            UpdateSheetTransforms();
+            Orientation.SelectedIndex = 0;
+            FitSheet();
+        }
+        UpdateCommands();
+        PaintRegions();
     }
 
     private async void ConfirmValues(object sender, RoutedEventArgs e)

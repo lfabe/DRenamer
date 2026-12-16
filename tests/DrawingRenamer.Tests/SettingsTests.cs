@@ -18,6 +18,8 @@ public sealed class SettingsTests : IDisposable
         first.SplitScanBatches = true;
         first.AutoPrepareScans = true;
         first.RequireName = true;
+        first.CheckDesignations = true;
+        first.DesignationMasks.Add(new("КК ВМ 01.02.03.00.000", true));
         first.CheckUpdatesOnStartup = false;
         await first.SaveSettingsAsync();
         Assert.True(File.Exists(SettingsFile));
@@ -36,6 +38,8 @@ public sealed class SettingsTests : IDisposable
         Assert.True(restored.SplitScanBatches);
         Assert.True(restored.AutoPrepareScans);
         Assert.True(restored.RequireName);
+        Assert.True(restored.CheckDesignations);
+        Assert.Equal("КК ВМ ЦЦ.ЦЦ.ЦЦ.ЦЦ.ЦЦЦ", Assert.Single(restored.DesignationMasks).Pattern);
         Assert.False(restored.CheckUpdatesOnStartup);
         Assert.Contains("Saved template", (await restored.LoadRecognitionOptionsAsync()).Templates!.Select(t => t.Name));
     }
@@ -115,6 +119,18 @@ public sealed class SettingsTests : IDisposable
     }
 
     [Fact]
+    public async Task OversizedMasksLeaveLastSavedSettingsReadable()
+    {
+        var model = new MainViewModel(SettingsFile) { ThemeIndex = 2 };
+        await model.SaveSettingsAsync();
+        for (var i = 1; i <= 150; i++)
+            model.DesignationMasks.Add(new(new string('А', 100) + i, true));
+        await model.SaveSettingsAsync();
+        Assert.Contains("слишком велик", model.SettingsMessage);
+        Assert.Equal(2, AppSettingsStore.Load(SettingsFile).ThemeIndex);
+    }
+
+    [Fact]
     public async Task SaveFailureIsVisibleAndDoesNotReportSuccess()
     {
         var model = new MainViewModel(folder) { SeparatorInput = "#" };
@@ -150,6 +166,8 @@ public sealed class SettingsTests : IDisposable
     {
         Assert.False(model.AutoPrepareScans);
         Assert.False(model.RequireName);
+        Assert.False(model.CheckDesignations);
+        Assert.Empty(model.DesignationMasks);
         Assert.True(model.CheckUpdatesOnStartup);
         Assert.Equal(0, model.ThemeIndex);
         Assert.Equal("_", model.SeparatorInput);
