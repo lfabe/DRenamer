@@ -145,8 +145,8 @@ public sealed partial class DocumentRow : ObservableObject
     }
 
     // Rename validation uses the original title to recognize a document whose title contains only its type.
-    private string NameForRename => SelectedCandidate is { } candidate &&
-        DocumentName == (candidate.NameWithoutDocumentType ?? "") ? candidate.Name : DocumentName;
+    private string NameForRename => DocumentName.Length == 0 && SelectedCandidate is { NameWithoutDocumentType: null } candidate
+        ? candidate.Name : DocumentName;
 
     public void Apply(RecognitionResult result)
     {

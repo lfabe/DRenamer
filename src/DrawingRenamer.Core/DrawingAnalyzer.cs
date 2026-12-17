@@ -17,7 +17,8 @@ public sealed record RecognitionOptions(bool OcrEnabled = true, string Languages
 public sealed record Candidate(string Designation, string Name, int Page, int Turn, FieldRegions Regions,
     string Method, double? OcrConfidence = null, bool Verified = false)
 {
-    public string? NameWithoutDocumentType => DocumentTypeName.ForFileName(Name);
+    public string? NameWithoutDocumentType => DocumentTypeName.ForFileName(Name) is { } title
+        ? DrawingAnalyzer.TrimTitleEdges(title) : null;
     public int? SheetNumber { get; init; }
     internal double? OcrScore { get; init; }
     internal double NameOcrScore { get; init; }
@@ -438,7 +439,8 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
     private static Candidate ReadText(PdfSheet? sheet, int page, FieldRegions regions, int turn, bool verified)
     {
         var designation = sheet is null ? "" : NormalizeDesignation(sheet.Read(regions.Designation, turn));
-        var name = sheet is not null && regions.Name.IsValid ? NormalizeName(sheet.Read(regions.Name, turn)) : "";
+        var name = sheet is not null && regions.Name.IsValid
+            ? TrimTitleEdges(NormalizeName(sheet.Read(regions.Name, turn))) : "";
         return new(designation, name, page, turn, regions, "PDF", Verified: verified);
     }
 
@@ -550,6 +552,16 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         @"(?<besideDash> +(?=[—-])|(?<=[—-]) +)|\s+", match =>
             match.Groups["besideDash"].Success ? match.Value : " ").Trim();
 
+    // NormalizeName is also used for designations and manual edits. Only trim recognized titles.
+    internal static string TrimTitleEdges(string value)
+    {
+        var start = 0;
+        var end = value.Length;
+        while (start < end && !char.IsLetterOrDigit(value[start])) start++;
+        while (end > start && !char.IsLetterOrDigit(value[end - 1])) end--;
+        return value[start..end];
+    }
+
     internal static string NormalizeOcrName(string value)
     {
         var corrected = Regex.Replace(NormalizeName(value), @"\bсдорочн(?:ый|ая|ое|ые)\b",
@@ -557,7 +569,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         corrected = Regex.Replace(corrected, @"(?<=\bсхема комбиниров)с(?=нная принципиальная\b)",
             match => char.IsUpper(match.Value[0]) ? "А" : "а", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        return Regex.Replace(corrected, @"\s*№(?:\s*[°º])?\s*(?=[0-9])", " № ").Trim();
+        return TrimTitleEdges(Regex.Replace(corrected, @"\s*№(?:\s*[°º])?\s*(?=[0-9])", " № "));
     }
 
     internal static Candidate CorrectAssemblySuffix(Candidate candidate)
