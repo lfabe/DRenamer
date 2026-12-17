@@ -1916,7 +1916,7 @@ public sealed class RecognitionTests : IDisposable
     [Theory]
     [InlineData("TEST\"\"\"DESIGNATION", "HOUSING")]
     [InlineData("NUL.PARTS", "HOUSING")]
-    [InlineData("ABCD.123456.001", "HOUSING?")]
+    [InlineData("ABCD.123456.001", "HOUS?ING")]
     [InlineData("#_+ [A]", "HOUSING")]
     [InlineData("AB(1)", "HOUSING")]
     [InlineData("AbCD.123456.001", "Housing")]
@@ -2284,11 +2284,30 @@ public sealed class RecognitionTests : IDisposable
     [InlineData("Рама№1", "Рама № 1")]
     [InlineData("Рама № 2", "Рама № 2")]
     [InlineData("Рама №°3", "Рама № 3")]
-    [InlineData("№1", "№ 1")]
+    [InlineData("№1", "1")]
+    [InlineData("...- Рама № 1 -.", "Рама № 1")]
+    [InlineData("«Фланец-переходник 2.5»", "Фланец-переходник 2.5")]
+    [InlineData("_/12 А-Б/В...", "12 А-Б/В")]
+    [InlineData("...№ /", "")]
     public void OcrNameCorrectsRecognizedTextWithoutChangingPdfText(string source, string expected)
     {
         Assert.Equal(expected, DrawingAnalyzer.NormalizeOcrName(source));
         Assert.Equal(source, DrawingAnalyzer.NormalizeName(source));
+    }
+
+    [Theory]
+    [InlineData("-MAIN HOUSING 2.", "MAIN HOUSING 2")]
+    [InlineData("HOUSING?", "HOUSING")]
+    public void PdfTitleEdgesAreCleanedForAutomaticAndManualReading(string text, string expected)
+    {
+        var sheet = Sheet(595, 842, 0);
+        var path = Pdf(sheet with { Content = sheet.Content.Replace("(MAIN) Tj 0 -14 Td (HOUSING) Tj", $"({text}) Tj") });
+        var analyzer = new DrawingAnalyzer();
+        var result = analyzer.Analyze(path, new(false), default);
+        Assert.Equal(RecognitionStatus.Ready, result.Status);
+        var candidate = Assert.Single(result.Candidates);
+        Assert.Equal(expected, candidate.Name);
+        Assert.Equal(candidate.Name, analyzer.ReadRegions(path, 1, candidate.Regions, 0, new(false), default).Name);
     }
 
     [Theory]

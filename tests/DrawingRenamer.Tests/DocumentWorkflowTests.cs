@@ -384,6 +384,20 @@ public sealed class DocumentWorkflowTests : IDisposable
     }
 
     [Fact]
+    public void RemovingDocumentTypeDoesNotExposeStrayPunctuationInRecognizedNames()
+    {
+        var row = ConfirmedRow("assembly.pdf");
+        var candidate = new Candidate("A СБ", "Рама № 1! Сборочный чертёж", 1, 0, new(Area.Full, Area.Full), "OCR");
+        row.Use(candidate);
+        Assert.Equal("Рама № 1", row.DocumentName);
+        Assert.Equal("Лист 1 · A СБ - Рама № 1", DocumentRow.CandidateLabel(candidate));
+        Assert.Equal("A СБ_Рама № 1.pdf", row.NewName);
+        Assert.Equal(row.NewName, Path.GetFileName(Assert.Single(RenameService.Preview([row.Request])).Target));
+        row.DocumentName = "Рама (левая)";
+        Assert.Equal("Рама (левая)", row.DocumentName);
+    }
+
+    [Fact]
     public void ShowsProductNameInTheRowAndRecognitionChoices()
     {
         var row = ConfirmedRow("assembly.pdf");
