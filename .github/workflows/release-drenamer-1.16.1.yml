@@ -1,0 +1,80 @@
+name: Drawing Renamer v1.16.1
+on:
+  push:
+    branches: [release-build/drenamer-1.16.1]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  windows:
+    if: github.repository == 'lfabe/DRenamer' && github.ref == 'refs/heads/release-build/drenamer-1.16.1'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 9276e07733c78cba784bf3dabef1de5eee72eab4
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test and package Windows x64
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -ne '9276e07733c78cba784bf3dabef1de5eee72eab4') { throw 'Unexpected source SHA' }
+          python -m pip install 'Pillow==11.3.0' 'pypdf==6.1.3' 'fonttools==4.60.1'
+          dotnet test tests/DrawingRenamer.Tests -c Release -p:RestoreLockedMode=true
+          $out = Join-Path $env:RUNNER_TEMP 'drenamer-publish'
+          ./Publish.ps1 -Output $out
+          $app = Get-Item (Join-Path $out 'DrawingRenamer.exe')
+          $dll = Get-Item (Join-Path $out 'DrawingRenamer.dll')
+          if (($dll.VersionInfo.ProductVersion -split '\+')[0] -ne '1.16.1') { throw 'Unexpected application version' }
+          $dest = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'drenamer-release')
+          $zip = Join-Path $dest.FullName 'DrawingRenamer-win-x64.zip'
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($out, $zip)
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $names = @($archive.Entries | Where-Object Name | ForEach-Object { $_.FullName.Replace('\','/') } | Sort-Object)
+            $manifest = @(Get-Content (Join-Path $out 'release-files.txt') | ForEach-Object { $_.Replace('\','/') } | Sort-Object)
+            if (Compare-Object $names $manifest -CaseSensitive) { throw 'Archive manifest mismatch' }
+            if ($names -notcontains 'DrawingRenamer.exe') { throw 'Executable is missing' }
+          } finally { $archive.Dispose() }
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          "$hash  DrawingRenamer-win-x64.zip" | Set-Content -Encoding ascii "$zip.sha256"
+          Write-Host "Portable ZIP SHA-256: $hash"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: portable-win-x64
+          path: ${{ runner.temp }}/drenamer-release/
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: portable-win-x64
+      - name: Verify assets and publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: lfabe/DRenamer
+        run: |
+          sha256sum -c DrawingRenamer-win-x64.zip.sha256
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          ### Распознавание наименований
+          - При чтении текстовых PDF, сканов и выделенных граф программа удаляет посторонние символы по краям распознанного наименования. Например, `- Лист` становится `Лист`.
+          - Символы внутри наименования, обозначение и текст, введённый вручную, этим правилом не меняются.
+          - После удаления названия вида конструкторского документа программа повторно очищает края.
+
+          ### Обновление
+          Нажмите **Обновления** в программе или скачайте **DrawingRenamer-win-x64.zip**, распакуйте его полностью и запустите `DrawingRenamer.exe`.
+
+          [PR №33](https://github.com/lfabe/DRenamer/pull/33) · [Изменения с v1.16.0](https://github.com/lfabe/DRenamer/compare/v1.16.0...v1.16.1)
+          NOTES
+          gh release create v1.16.1 DrawingRenamer-win-x64.zip DrawingRenamer-win-x64.zip.sha256 --target 9276e07733c78cba784bf3dabef1de5eee72eab4 --title 'Drawing Renamer v1.16.1' --notes-file "$RUNNER_TEMP/notes.md"
