@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.ML.OnnxRuntime;
@@ -10,6 +11,10 @@ internal sealed class PpOcrReader(string languages)
     private static readonly Lazy<Model> EastSlavic = new(() => new("eslav"));
     private static readonly Lazy<Model> English = new(() => new("en"));
     private static readonly double[] Shears = [.20, .27, .35];
+    private const double ShearPenalty = .05;
+    // The pinned CPU float Softmax normalizes nonnegative values. Allow two float ULPs
+    // above 1 for reciprocal rounding and the subsequent double averages.
+    private const double KnownConfidenceUpperBound = 1d + 1d / (1 << 22);
     private readonly bool russian = languages.Split('+').Contains("rus");
 
     internal (string Text, double Confidence, double Score) Read(Raster raster, int turn, CancellationToken token,
@@ -24,9 +29,15 @@ internal sealed class PpOcrReader(string languages)
             // The lettering can be inclined even after the page and stamp are aligned.
             foreach (var shear in Shears)
             {
+                // Compare scores, not confidence: designations with no digit are penalized.
+                if (ShearCannotImprove(best.Score, model.HasBoundedConfidence))
+                {
+                    token.ThrowIfCancellationRequested();
+                    break;
+                }
                 var corrected = Recognize(upright.Orient(0, shear), model);
                 // A small confidence gain alone does not justify distorting the original glyphs.
-                corrected.Score -= .05;
+                corrected.Score -= ShearPenalty;
                 if (corrected.Score > best.Score) best = corrected;
             }
         }
@@ -101,6 +112,40 @@ internal sealed class PpOcrReader(string languages)
         }
     }
 
+    internal static bool ShearCannotImprove(double score, bool hasBoundedConfidence) =>
+        hasBoundedConfidence && score >= KnownConfidenceUpperBound - ShearPenalty;
+
+    private static (int Size, string? Sha256) ReleasedModel(string language) => language switch
+    {
+        "eslav" => (7911802, "6FD784E3F57CA6876795A2F3B20D04DA41FFBF72B8AAED18DDB8E3E24EA7D5C1"),
+        "en" => (7872351, "C3461ADD59BB4323ECBA96A492AB75E06DDA42467C9E3D0C18DB5D1D21924BE8"),
+        _ => default
+    };
+
+    internal static bool IsReleasedModel(string language, ReadOnlySpan<byte> bytes)
+    {
+        var (size, sha256) = ReleasedModel(language);
+        return sha256 is not null && bytes.Length == size &&
+            Convert.ToHexString(SHA256.HashData(bytes)) == sha256;
+    }
+
+    private static byte[]? ReadReleasedModel(string path, string language)
+    {
+        try
+        {
+            using var input = File.OpenRead(path);
+            var (size, _) = ReleasedModel(language);
+            if (size == 0 || input.Length != size) return null;
+
+            // Verify once, then construct the session from the verified bytes, not a second file read.
+            var bytes = new byte[size];
+            input.ReadExactly(bytes);
+            return IsReleasedModel(language, bytes) ? bytes : null;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
     private static bool Dark(Raster image, int x, int y)
     {
         var offset = (y * image.Width + x) * 4;
@@ -131,12 +176,15 @@ internal sealed class PpOcrReader(string languages)
         private readonly InferenceSession session;
         private readonly string inputName;
         private readonly string[] alphabet;
+        internal bool HasBoundedConfidence { get; }
 
         internal Model(string language)
         {
             using var options = new SessionOptions { IntraOpNumThreads = 2 };
             var path = Path.Combine(AppContext.BaseDirectory, "ppocr", $"{language}_PP-OCRv5_rec_mobile.onnx");
-            session = new InferenceSession(path, options);
+            var releasedModel = ReadReleasedModel(path, language);
+            HasBoundedConfidence = releasedModel is not null;
+            session = releasedModel is null ? new InferenceSession(path, options) : new InferenceSession(releasedModel, options);
             inputName = session.InputNames.Single();
             var characters = session.ModelMetadata.CustomMetadataMap["character"];
             alphabet = ["", .. characters.TrimEnd('\r', '\n').Split('\n').Select(c => c.TrimEnd('\r')), " "];
