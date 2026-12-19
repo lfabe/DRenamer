@@ -49,6 +49,20 @@ public sealed record Raster(int Width, int Height, byte[] Pixels)
         var rotatedHeight = (turns & 1) == 0 ? Height : Width;
         var width = rotatedWidth + (int)Math.Round((rotatedHeight - 1) * horizontalShear);
         var result = new Raster(width, rotatedHeight, new byte[4 * width * rotatedHeight]);
+        // Upright italic-correction retries shift every BGRA pixel in a row by the same amount.
+        if (turns == 0 && horizontalShear > 0 && Width > 0)
+        {
+            var rowBytes = 4 * Width;
+            for (var y = 0; y < Height; y++)
+            {
+                var shiftBytes = 4 * (int)Math.Round(y * horizontalShear);
+                var row = result.Pixels.AsSpan(4 * y * width, 4 * width);
+                row[..shiftBytes].Fill(255);
+                Pixels.AsSpan(y * rowBytes, rowBytes).CopyTo(row[shiftBytes..]);
+                row[(shiftBytes + rowBytes)..].Fill(255);
+            }
+            return result;
+        }
         if (horizontalShear != 0) result.Pixels.AsSpan().Fill(255);
         for (var y = 0; y < Height; y++)
         for (var x = 0; x < Width; x++)
