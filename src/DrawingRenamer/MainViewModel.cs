@@ -753,6 +753,10 @@ public sealed partial class MainViewModel : ObservableObject
         peakBatchWorkers = 0;
         using var load = log is null ? null : BatchLoadMonitor.Start();
         var outcome = "Interrupted";
+        var processed = 0;
+        var preserved = 0;
+        var verifiedSources = log is null ? null : new string?[batch.Length];
+        var runInfo = log is null ? null : $"Files={batch.Length}; ConfirmedAtStart={batch.Count(r => r.Confirmed)}; PreviouslyExamined={batch.Count(r => r.SourceHash is not null)}; OCR={OcrEnabled}; Languages={Languages}; AutoPrepare={prepareScans}; Force={force}; RequireReview={requireReview}; RequireName={RequireName}; CheckDesignations={CheckDesignations}; CustomTemplates={TemplatePath is not null}";
         log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}; RequestedWorkers={limit}; WorkerLimit={limit}; AutoPrepare={prepareScans}");
         using var operation = new CancellationTokenSource();
         cancellation = operation;
@@ -773,7 +777,6 @@ public sealed partial class MainViewModel : ObservableObject
                 }
                 var analysisOptions = options with { ReadSheetNumber = true, DetectPageAlignment = true,
                     SavedPageAlignments = await Task.Run(Renamer.SavedPageAlignments, operation.Token) };
-                var processed = 0;
                 // Snapshot on the caller's context. No worker reads a live row, sets UI properties
                 // or writes a PDF. Confirmed rows are version-checked individually, never a batch gate.
                 var jobs = batch.Select(row => new BatchJob(row.Source, row.SourceHash, !force && row.Confirmed,
@@ -785,12 +788,16 @@ public sealed partial class MainViewModel : ObservableObject
                     (index, read) => OrderedDocumentAnalysis.WithSourceVersionAsync(jobs[index].Path, read.ExpectedHash,
                         verified =>
                         {
+                            // Only a freshly analyzed and version-checked source is OCR comparison evidence.
+                            if (verifiedSources is not null && verified && read.Result is not null && !read.KeepConfirmed)
+                                verifiedSources[index] = read.ExpectedHash;
                             if (read.ExpectedHash is not null && !verified)
                                 Publish(index, OrderedDocumentAnalysis.SourceChanged(), false, null);
                             else if (read.Result is null) // Unchanged confirmed row with cached alignments.
                             {
                                 batch[index].ObserveVersion(read.ExpectedHash);
                                 batch[index].MergeEligible = batch[index].AnalyzedPageCount == 1;
+                                preserved++;
                                 Progress = 100d * (index + 1) / batch.Length;
                             }
                             else
@@ -802,11 +809,11 @@ public sealed partial class MainViewModel : ObservableObject
                     operation.Token, ShowCurrent, limit);
                 RefreshMergeProposals();
                 analysisClock.Stop();
-                var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
+                var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {preserved}"
                     : $"Предложения к объединению: {MergeProposals.Count}";
                 Message = $"Распознано: {processed} · Потраченное время {AnalysisElapsed} · {mode} (пик: {peakBatchWorkers}) · {detail}";
                 outcome = "Completed";
-                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={batch.Length - processed}; ElapsedMs={analysisClock.ElapsedMilliseconds}; WorkerLimit={limit}; PeakWorkers={peakBatchWorkers}; ActiveWorkers={Volatile.Read(ref activeBatchWorkers)}");
+                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={preserved}; ElapsedMs={analysisClock.ElapsedMilliseconds}; WorkerLimit={limit}; PeakWorkers={peakBatchWorkers}; ActiveWorkers={Volatile.Read(ref activeBatchWorkers)}");
 
                 void ShowCurrent(int index) =>
                     Message = $"Анализ {index + 1} из {batch.Length} · {batch[index].OriginalName}";
@@ -861,7 +868,18 @@ public sealed partial class MainViewModel : ObservableObject
         {
             analysisClock.Stop();
             if (load is not null)
-                log!.Info("BatchLoad", $"Outcome={(operation.IsCancellationRequested ? "Cancelled" : outcome)}; WorkerLimit={limit}; PeakWorkers={Volatile.Read(ref peakBatchWorkers)}; {load.StopAndFormat()}");
+            {
+                var metrics = load.StopAndFormat(); // Do not charge diagnostic fingerprinting to OCR.
+                var result = operation.IsCancellationRequested ? "Cancelled" : outcome;
+                var evidence = result == "Completed" ? BatchFingerprint.Summarize(Path.GetDirectoryName(settingsPath) ?? ".",
+                    batch.Select((r, i) => new BatchFingerprintRow(verifiedSources![i], r.Designation, r.DocumentName,
+                        r.SheetNumberText, r.Status, r.Confirmed, r.AnalyzedPageCount)
+                    {
+                        Rotations = r.PageRotations, Alignments = r.PageAlignments, PendingCrops = r.PendingPageCrops,
+                        CandidateName = r.SelectedCandidate?.Name, CandidatePage = r.SelectedCandidate?.Page
+                    })) : BatchFingerprint.Unavailable;
+                log!.Info("BatchLoad", $"Outcome={result}; WorkerLimit={limit}; PeakWorkers={Volatile.Read(ref peakBatchWorkers)}; {runInfo}; Processed={processed}; Preserved={preserved}; {metrics}; {evidence}");
+            }
             cancellation = null;
             if (operation.IsCancellationRequested) RefreshMergeProposals();
         }

@@ -57,8 +57,10 @@ public sealed class RecognitionTests : IDisposable
     public async Task OrderedBatchUiPublishesTheSameFreshVectorRowsAsSingleDocumentCommands(int limit, string label)
     {
         var paths = new[] { Pdf(NumberedSheet("ABCD.123456.010", 1)), Pdf(NumberedSheet("ABCD.123456.011", 2)) };
-        var serial = new MainViewModel(Path.Combine(folder, "serial.json")) { OcrEnabled = false, ParallelPdfAnalysis = false };
-        var batch = new MainViewModel(Path.Combine(folder, "batch.json")) { OcrEnabled = false, PdfWorkerLimit = limit };
+        var serialLog = new DiagnosticLog(Path.Combine(folder, "logs"));
+        var batchLog = new DiagnosticLog(Path.Combine(folder, "logs"));
+        var serial = new MainViewModel(Path.Combine(folder, "serial.json"), serialLog) { OcrEnabled = false, ParallelPdfAnalysis = false };
+        var batch = new MainViewModel(Path.Combine(folder, "batch.json"), batchLog) { OcrEnabled = false, PdfWorkerLimit = limit };
         foreach (var path in paths) { serial.Rows.Add(new(path)); batch.Rows.Add(new(path)); }
         await serial.AnalyzeCommand.ExecuteAsync(null);
         await batch.AnalyzeCommand.ExecuteAsync(null);
@@ -69,12 +71,31 @@ public sealed class RecognitionTests : IDisposable
         Assert.Equal(paths, batch.Rows.Select(row => row.Source));
         Assert.Equal(new[] { "ABCD.123456.010", "ABCD.123456.011" }, batch.Rows.Select(row => row.Designation));
         Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
+        foreach (var key in new[] { "KeyId", "CorpusId", "FieldsId", "GeometryId" })
+        {
+            var value = LastBatchField(serialLog, key);
+            Assert.NotEqual("NA", value);
+            Assert.NotEmpty(value);
+            Assert.Equal(value, LastBatchField(batchLog, key));
+        }
+        Assert.Equal("2", LastBatchField(batchLog, "Processed"));
+        Assert.Equal("0", LastBatchField(batchLog, "Preserved"));
         await batch.AnalyzeCommand.ExecuteAsync(null);
         Assert.Contains($"CPU, по {label} PDF", batch.Message);
         Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
+        Assert.Equal("2", LastBatchField(batchLog, "Preserved"));
+        Assert.Equal("NA", LastBatchField(batchLog, "FieldsId")); // Cached confirmations are not fresh OCR.
 
         static (string Designation, string Name, string Sheet, string Status, bool Confirmed, int Pages, string? Hash) Visible(DocumentRow row) =>
             (row.Designation, row.DocumentName, row.SheetNumberText, row.Status, row.Confirmed, row.AnalyzedPageCount, row.SourceHash);
+    }
+
+    private static string LastBatchField(DiagnosticLog log, string name)
+    {
+        var line = File.ReadLines(log.FilePath).Last(line => line.Contains("\"BatchLoad\""));
+        using var entry = System.Text.Json.JsonDocument.Parse(line);
+        var fields = entry.RootElement.GetProperty("Message").GetString()!.Split("; ");
+        return Assert.Single(fields, s => s.StartsWith(name + "=", StringComparison.Ordinal))[(name.Length + 1)..];
     }
 
     [Theory]
@@ -91,7 +112,7 @@ public sealed class RecognitionTests : IDisposable
         var starts = 0;
         var model = new MainViewModel(Path.Combine(folder, "batch-limit.json"), log)
         {
-            PdfWorkerLimit = limit, OcrEnabled = false,
+            PdfWorkerLimit = limit, OcrEnabled = false, AutoPrepareScans = limit == 16,
             ReadForBatch = (path, _, stop) =>
             {
                 if (Interlocked.Increment(ref starts) == limit) firstWave.TrySetResult();
@@ -122,6 +143,10 @@ public sealed class RecognitionTests : IDisposable
         var loadLine = Assert.Single(File.ReadLines(log.FilePath), line => line.Contains("\"BatchLoad\""));
         Assert.Contains($"WorkerLimit={limit}; PeakWorkers={limit};", loadLine);
         Assert.Contains(cancel ? "Outcome=Cancelled" : "Outcome=Completed", loadLine);
+        Assert.Equal(cancel ? "0" : inputs.Length.ToString(), LastBatchField(log, "Processed"));
+        Assert.Equal("0", LastBatchField(log, "Preserved"));
+        Assert.Equal((limit == 16).ToString(), LastBatchField(log, "AutoPrepare"));
+        if (cancel) Assert.Equal("NA", LastBatchField(log, "FieldsId"));
     }
 
     [Theory]
