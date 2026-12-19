@@ -176,14 +176,14 @@ dotnet test tests/DrawingRenamer.Tests -c Release --no-build
 
 Скрипт `Publish.ps1` публикует приложение вместе со средой выполнения, моделями OCR, документацией и лицензиями в `artifacts/DrawingRenamer-win-x64`. Он также копирует `msvcp140.dll`, `msvcp140_1.dll`, `vcruntime140.dll` и `vcruntime140_1.dll` из каталога `Microsoft.VC143.CRT` для x64. Поиск этого каталога использует Visual Studio с установленным компонентом MSVC v143.
 
-Выполните из корня репозитория. Команда `pwsh` использует PowerShell 7. [Установка PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)
+Для своего ZIP выполните из корня репозитория. Команда `pwsh` использует PowerShell 7. [Установка PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)
 
 ```powershell
 pwsh -NoProfile -File .\Publish.ps1
 Compress-Archive -Path .\artifacts\DrawingRenamer-win-x64 -DestinationPath .\artifacts\DrawingRenamer-win-x64.zip -Force
 ```
 
-Первая команда создаёт папку выпуска, вторая упаковывает её в ZIP. Если автоматический поиск Visual C++ Runtime не сработал, передайте `Publish.ps1` путь к каталогу `Microsoft.VC143.CRT` для x64 через параметр `-VcRedistDirectory`. Параметр `-Output` позволяет изменить папку публикации.
+Первая команда создаёт папку выпуска, вторая упаковывает её в ZIP. Для автообновления внутри ZIP должна находиться папка `DrawingRenamer-win-x64`, а не файлы программы в корне. Проверка: `python tests/release/check_portable_zip.py artifacts/DrawingRenamer-win-x64.zip`. Если автоматический поиск Visual C++ Runtime не сработал, передайте `Publish.ps1` путь к каталогу `Microsoft.VC143.CRT` для x64 через параметр `-VcRedistDirectory`. Параметр `-Output` позволяет изменить папку публикации.
 
 Для выпуска используйте пустой каталог `DrawingRenamer-win-x64`. Скрипт добавляет модуль обновления и список файлов `release-files.txt`. Встроенная проверка использует публичный GitHub Releases API репозитория `lfabe/DRenamer`, теги вида `v1.15.0` и архив `DrawingRenamer-win-x64.zip` с одноимённой корневой папкой и полем `digest` SHA-256 в ответе GitHub.
 
