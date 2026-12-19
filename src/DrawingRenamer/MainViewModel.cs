@@ -38,7 +38,33 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] public partial bool ScannerWatchEnabled { get; set; }
     [ObservableProperty] public partial bool SplitScanBatches { get; set; }
     [ObservableProperty] public partial bool AutoPrepareScans { get; set; }
-    [ObservableProperty] public partial bool ParallelPdfAnalysis { get; set; } = true;
+    private int pdfWorkerLimit = 2;
+    public int PdfWorkerLimit
+    {
+        get => pdfWorkerLimit;
+        set
+        {
+            if (!OrderedDocumentAnalysis.WorkerLimits.Contains(value) || !SetProperty(ref pdfWorkerLimit, value)) return;
+            OnPropertyChanged(nameof(PdfWorkerIndex));
+            OnPropertyChanged(nameof(ParallelPdfAnalysis));
+            SettingsMessage = "";
+        }
+    }
+    // Compatibility with launchers for the earlier one/two-worker preview.
+    public bool ParallelPdfAnalysis
+    {
+        get => PdfWorkerLimit > 1;
+        set => PdfWorkerLimit = value ? 2 : 1;
+    }
+    public int PdfWorkerIndex
+    {
+        get => OrderedDocumentAnalysis.WorkerLimits.IndexOf(PdfWorkerLimit);
+        set
+        {
+            var limits = OrderedDocumentAnalysis.WorkerLimits;
+            if ((uint)value < (uint)limits.Length) PdfWorkerLimit = limits[value];
+        }
+    }
     [ObservableProperty] public partial bool RequireName { get; set; }
     [ObservableProperty] public partial bool CheckUpdatesOnStartup { get; set; } = true;
     [ObservableProperty] public partial DateTimeOffset? ScannerCreatedAfter { get; set; }
@@ -71,7 +97,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             var settings = new AppSettings(ThemeIndex, SeparatorInput, OcrEnabled, Languages, TemplatePath,
                 scannerInbox?.Folder, ScannerWatchEnabled, ScannerCreatedAfter, SplitScanBatches, AutoPrepareScans, RequireName,
-                CheckUpdatesOnStartup, CheckDesignations, DesignationMasks.ToArray(), ParallelPdfAnalysis);
+                CheckUpdatesOnStartup, CheckDesignations, DesignationMasks.ToArray(), PdfWorkerLimit != 1, PdfWorkerLimit);
             if (await SaveSettingsFileAsync(settings)) ReportSettings("Настройки сохранены.");
         });
     }
@@ -122,7 +148,8 @@ public sealed partial class MainViewModel : ObservableObject
             ScannerCreatedAfter = settings.ScannerCreatedAfter;
         SplitScanBatches = settings.SplitScanBatches;
         AutoPrepareScans = settings.AutoPrepareScans;
-        ParallelPdfAnalysis = settings.ParallelPdfAnalysis;
+        PdfWorkerLimit = settings.PdfWorkerLimit is { } limit && OrderedDocumentAnalysis.WorkerLimits.Contains(limit)
+            ? limit : settings.ParallelPdfAnalysis ? 2 : 1;
         RequireName = settings.RequireName;
         CheckUpdatesOnStartup = settings.CheckUpdatesOnStartup;
         DesignationMasks.Clear();
@@ -156,7 +183,6 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnThemeIndexChanged(int value) => SettingsMessage = "";
     partial void OnOcrEnabledChanged(bool value) => SettingsMessage = "";
     partial void OnLanguagesChanged(string value) => SettingsMessage = "";
-    partial void OnParallelPdfAnalysisChanged(bool value) => SettingsMessage = "";
     partial void OnAutoPrepareScansChanged(bool value) => SettingsMessage = "";
     partial void OnCheckUpdatesOnStartupChanged(bool value) => SettingsMessage = "";
     partial void OnRequireNameChanged(bool value)
@@ -721,10 +747,12 @@ public sealed partial class MainViewModel : ObservableObject
         bool prepareScans = false)
     {
         if (Busy || batch.Length == 0) return;
-        var limit = ParallelPdfAnalysis ? 2 : 1;
-        var mode = limit == 2 ? "CPU, по два PDF" : "CPU, по одному PDF";
+        var limit = PdfWorkerLimit;
+        var mode = $"CPU, по {WorkerCountText(limit)} PDF";
         batchWorkerLimit = limit;
         peakBatchWorkers = 0;
+        using var load = log is null ? null : BatchLoadMonitor.Start();
+        var outcome = "Interrupted";
         log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}; RequestedWorkers={limit}; WorkerLimit={limit}; AutoPrepare={prepareScans}");
         using var operation = new CancellationTokenSource();
         cancellation = operation;
@@ -777,6 +805,7 @@ public sealed partial class MainViewModel : ObservableObject
                 var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
                     : $"Предложения к объединению: {MergeProposals.Count}";
                 Message = $"Распознано: {processed} · Потраченное время {AnalysisElapsed} · {mode} (пик: {peakBatchWorkers}) · {detail}";
+                outcome = "Completed";
                 log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={batch.Length - processed}; ElapsedMs={analysisClock.ElapsedMilliseconds}; WorkerLimit={limit}; PeakWorkers={peakBatchWorkers}; ActiveWorkers={Volatile.Read(ref activeBatchWorkers)}");
 
                 void ShowCurrent(int index) =>
@@ -831,6 +860,8 @@ public sealed partial class MainViewModel : ObservableObject
         finally
         {
             analysisClock.Stop();
+            if (load is not null)
+                log!.Info("BatchLoad", $"Outcome={(operation.IsCancellationRequested ? "Cancelled" : outcome)}; WorkerLimit={limit}; PeakWorkers={Volatile.Read(ref peakBatchWorkers)}; {load.StopAndFormat()}");
             cancellation = null;
             if (operation.IsCancellationRequested) RefreshMergeProposals();
         }
@@ -843,12 +874,14 @@ public sealed partial class MainViewModel : ObservableObject
 
     private int batchWorkerLimit, activeBatchWorkers, peakBatchWorkers;
 
+    private static string WorkerCountText(int count) => count switch { 1 => "одному", 2 => "два", _ => count.ToString() };
+
     // Sampled by the existing UI timer, never notified from a worker thread. Count actual analyses,
     // not queued tasks, retained rows, or completed results awaiting an earlier row's publication.
     internal string BatchModeStatus => IsAnalyzing
-        ? $"CPU · По {(batchWorkerLimit == 2 ? "два" : "одному")} PDF · В работе: {Volatile.Read(ref activeBatchWorkers)}/{batchWorkerLimit}"
-        : $"CPU · По {(ParallelPdfAnalysis ? "два" : "одному")} PDF · Ожидание" +
-            (batchWorkerLimit == 0 ? "" : $" · Прошлый пик: {peakBatchWorkers}");
+        ? $"CPU · По {WorkerCountText(batchWorkerLimit)} PDF · В работе: {Volatile.Read(ref activeBatchWorkers)}/{batchWorkerLimit}"
+        : $"CPU · По {WorkerCountText(PdfWorkerLimit)} PDF · Ожидание" +
+            (batchWorkerLimit == 0 ? "" : $" · Прошлый пик: {Volatile.Read(ref peakBatchWorkers)}/{batchWorkerLimit}");
 
     private BatchRead ReadBatchJob(BatchJob job, RecognitionOptions options, bool prepareScans, CancellationToken stop)
     {
@@ -858,9 +891,14 @@ public sealed partial class MainViewModel : ObservableObject
         if (keep && job.HasAlignments) return new(null, version, true, null);
 
         var active = Interlocked.Increment(ref activeBatchWorkers);
-        // Capacity is at most two. A late increment for one must not lower a recorded peak of two.
-        Interlocked.CompareExchange(ref peakBatchWorkers, 1, 0);
-        if (active == 2) Interlocked.Exchange(ref peakBatchWorkers, 2);
+        // A worker arriving late at this counter must not overwrite a higher peak.
+        var peak = Volatile.Read(ref peakBatchWorkers);
+        while (peak < active)
+        {
+            var observed = Interlocked.CompareExchange(ref peakBatchWorkers, active, peak);
+            if (observed == peak) break;
+            peak = observed;
+        }
         try
         {
             var result = ReadForBatch(job.Path, options, stop);

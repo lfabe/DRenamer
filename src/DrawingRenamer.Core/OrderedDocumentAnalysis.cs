@@ -2,18 +2,24 @@ using System.Security.Cryptography;
 
 namespace DrawingRenamer;
 
-/// <summary>Reads at most two independent documents on the CPU; callbacks run in input order on the caller's context.</summary>
+/// <summary>Reads a bounded number of independent documents on the CPU; callbacks run in input order on the caller's context.</summary>
 public static class OrderedDocumentAnalysis
 {
+    internal static ReadOnlySpan<int> WorkerLimits => [1, 2, 4, 8, 16];
+
     public static Task AnalyzeAsync(IReadOnlyList<string> paths, DrawingAnalyzer analyzer, RecognitionOptions options,
-        Action<int, RecognitionResult> publish, CancellationToken token, Action<int>? current = null)
+        Action<int, RecognitionResult> publish, CancellationToken token, Action<int>? current = null) =>
+        AnalyzeAsync(paths, analyzer, options, publish, token, 2, current);
+
+    public static Task AnalyzeAsync(IReadOnlyList<string> paths, DrawingAnalyzer analyzer, RecognitionOptions options,
+        Action<int, RecognitionResult> publish, CancellationToken token, int capacity, Action<int>? current = null)
     {
         // Workers only receive a stable path and the read-only options for this batch, never a UI row.
         var sources = paths.ToArray();
         return RunAsync(sources.Length, (index, stop) =>
             Task.Run(() => analyzer.Analyze(sources[index], options, stop), stop),
             (index, result) => PublishCurrentAsync(sources[index], result, value => publish(index, value), token),
-            token, current);
+            token, current, capacity);
     }
 
     // A faster file can wait behind a slower one after Analyze releases its read handle. Revalidate at
@@ -59,7 +65,7 @@ public static class OrderedDocumentAnalysis
     internal static async Task RunAsync<T>(int count, Func<int, CancellationToken, Task<T>> start,
         Func<int, T, Task> publish, CancellationToken token, Action<int>? current = null, int capacity = 2)
     {
-        if (capacity is < 1 or > 2) throw new ArgumentOutOfRangeException(nameof(capacity));
+        if (!WorkerLimits.Contains(capacity)) throw new ArgumentOutOfRangeException(nameof(capacity));
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         var pending = new Queue<Task<T>>(capacity);
         var next = 0;

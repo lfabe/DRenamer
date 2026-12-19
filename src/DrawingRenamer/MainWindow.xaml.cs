@@ -153,7 +153,7 @@ public sealed partial class MainWindow : Window
         if (e.PropertyName == nameof(ViewModel.Recursive)) await RefreshDocumentsAsync();
         if (e.PropertyName == nameof(ViewModel.ScannerCreatedAfter)) UpdateScannerCutoff();
         if (e.PropertyName == nameof(ViewModel.MergeProposals)) RefreshDocumentRows();
-        if (e.PropertyName == nameof(ViewModel.Message)) UpdateAnalysisClock();
+        if (e.PropertyName is nameof(ViewModel.Message) or nameof(ViewModel.PdfWorkerLimit)) UpdateAnalysisClock();
     }
 
     private void UpdateAnalysisClock()

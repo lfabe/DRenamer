@@ -49,28 +49,79 @@ public sealed class RecognitionTests : IDisposable
         Assert.Equal(candidate.Name, manual.Name, ignoreCase: true);
     }
 
-    [Fact]
-    public async Task OrderedBatchUiPublishesTheSameFreshVectorRowsAsSingleDocumentCommands()
+    [Theory]
+    [InlineData(2, "два")]
+    [InlineData(4, "4")]
+    [InlineData(8, "8")]
+    [InlineData(16, "16")]
+    public async Task OrderedBatchUiPublishesTheSameFreshVectorRowsAsSingleDocumentCommands(int limit, string label)
     {
         var paths = new[] { Pdf(NumberedSheet("ABCD.123456.010", 1)), Pdf(NumberedSheet("ABCD.123456.011", 2)) };
         var serial = new MainViewModel(Path.Combine(folder, "serial.json")) { OcrEnabled = false, ParallelPdfAnalysis = false };
-        var batch = new MainViewModel(Path.Combine(folder, "batch.json")) { OcrEnabled = false };
+        var batch = new MainViewModel(Path.Combine(folder, "batch.json")) { OcrEnabled = false, PdfWorkerLimit = limit };
         foreach (var path in paths) { serial.Rows.Add(new(path)); batch.Rows.Add(new(path)); }
         await serial.AnalyzeCommand.ExecuteAsync(null);
         await batch.AnalyzeCommand.ExecuteAsync(null);
         Assert.Contains("CPU, по одному PDF", serial.Message);
-        Assert.Contains("CPU, по два PDF", batch.Message);
+        Assert.Contains($"CPU, по {label} PDF", batch.Message);
         Assert.Equal(100d, batch.Progress);
         Assert.False(batch.Busy);
         Assert.Equal(paths, batch.Rows.Select(row => row.Source));
         Assert.Equal(new[] { "ABCD.123456.010", "ABCD.123456.011" }, batch.Rows.Select(row => row.Designation));
         Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
         await batch.AnalyzeCommand.ExecuteAsync(null);
-        Assert.Contains("CPU, по два PDF", batch.Message);
+        Assert.Contains($"CPU, по {label} PDF", batch.Message);
         Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
 
         static (string Designation, string Name, string Sheet, string Status, bool Confirmed, int Pages, string? Hash) Visible(DocumentRow row) =>
             (row.Designation, row.DocumentName, row.SheetNumberText, row.Status, row.Confirmed, row.AnalyzedPageCount, row.SourceHash);
+    }
+
+    [Theory]
+    [InlineData(4, false)]
+    [InlineData(8, false)]
+    [InlineData(16, false)]
+    [InlineData(16, true)]
+    public async Task HighWorkerCommandsReportActualOverlapAndBoundReadsUntilOrderedPublication(int limit, bool cancel)
+    {
+        var log = new DiagnosticLog(Path.Combine(folder, "logs"));
+        var timeout = TimeSpan.FromSeconds(45);
+        var firstWave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        var starts = 0;
+        var model = new MainViewModel(Path.Combine(folder, "batch-limit.json"), log)
+        {
+            PdfWorkerLimit = limit, OcrEnabled = false,
+            ReadForBatch = (path, _, stop) =>
+            {
+                if (Interlocked.Increment(ref starts) == limit) firstWave.TrySetResult();
+                if (!release.Wait(timeout, stop)) throw new TimeoutException();
+                return new RecognitionResult(RecognitionStatus.Missing, 1, [], "test read")
+                    { SourceHash = RenameService.Hash(path) };
+            }
+        };
+        var inputs = Enumerable.Range(0, limit + 2).Select(i => Pdf(NumberedSheet($"ABCD.123456.{i:000}", 1))).ToArray();
+        foreach (var path in inputs) model.Rows.Add(new(path));
+        var run = model.AnalyzeCommand.ExecuteAsync(null);
+        try
+        {
+            await firstWave.Task.WaitAsync(timeout);
+            Assert.Equal(limit, Volatile.Read(ref starts));
+            Assert.Contains($"В работе: {limit}/{limit}", model.BatchModeStatus);
+            Assert.Equal(0d, model.Progress);
+            if (cancel) model.CancelCommand.Execute(null);
+        }
+        finally { release.Set(); }
+        await run.WaitAsync(timeout);
+        Assert.False(model.Busy);
+        Assert.Contains($"Прошлый пик: {limit}/{limit}", model.BatchModeStatus);
+        Assert.Equal(cancel ? limit : inputs.Length, starts);
+        Assert.Equal(cancel ? 0d : 100d, model.Progress);
+        Assert.Equal(inputs, model.Rows.Select(row => row.Source));
+        Assert.All(model.Rows, row => Assert.Equal(cancel ? null : RenameService.Hash(row.Source), row.SourceHash));
+        var loadLine = Assert.Single(File.ReadLines(log.FilePath), line => line.Contains("\"BatchLoad\""));
+        Assert.Contains($"WorkerLimit={limit}; PeakWorkers={limit};", loadLine);
+        Assert.Contains(cancel ? "Outcome=Cancelled" : "Outcome=Completed", loadLine);
     }
 
     [Theory]

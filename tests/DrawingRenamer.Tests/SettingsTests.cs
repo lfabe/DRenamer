@@ -47,6 +47,42 @@ public sealed class SettingsTests : IDisposable
         Assert.Contains("Saved template", (await restored.LoadRecognitionOptionsAsync()).Templates!.Select(t => t.Name));
     }
 
+    [Theory]
+    [InlineData("{}", 2)]
+    [InlineData("{\"ParallelPdfAnalysis\":false}", 1)]
+    [InlineData("{\"ParallelPdfAnalysis\":true}", 2)]
+    [InlineData("{\"ParallelPdfAnalysis\":false,\"PdfWorkerLimit\":16}", 16)]
+    [InlineData("{\"ParallelPdfAnalysis\":false,\"PdfWorkerLimit\":3}", 1)]
+    [InlineData("{\"PdfWorkerLimit\":99}", 2)]
+    public async Task LegacySettingsMigrateAndInvalidLimitsDoNotEnableHighParallelism(string json, int expected)
+    {
+        File.WriteAllText(SettingsFile, json);
+        var model = new MainViewModel(SettingsFile);
+        await model.LoadSettingsAsync();
+        Assert.Equal(expected, model.PdfWorkerLimit);
+        model.PdfWorkerIndex = -1; // An unselected ComboBox must not change the setting.
+        model.PdfWorkerLimit = 12;
+        Assert.Equal(expected, model.PdfWorkerLimit);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 2)]
+    [InlineData(2, 4)]
+    [InlineData(3, 8)]
+    [InlineData(4, 16)]
+    public async Task EveryListedWorkerModeRoundTripsThroughSettings(int index, int limit)
+    {
+        var model = new MainViewModel(SettingsFile) { PdfWorkerIndex = index };
+        Assert.Equal(limit, model.PdfWorkerLimit);
+        await model.SaveSettingsAsync();
+        var restored = new MainViewModel(SettingsFile);
+        await restored.LoadSettingsAsync();
+        Assert.Equal(index, restored.PdfWorkerIndex);
+        Assert.Equal(limit, restored.PdfWorkerLimit);
+        Assert.Equal(limit > 1, AppSettingsStore.Load(SettingsFile).ParallelPdfAnalysis); // Older preview can still read it.
+    }
+
     [Fact]
     public async Task EditsAreNotPersistedUntilSaveIsPressed()
     {
@@ -167,6 +203,7 @@ public sealed class SettingsTests : IDisposable
 
     private static void AssertDefaults(MainViewModel model)
     {
+        Assert.Equal(2, model.PdfWorkerLimit);
         Assert.False(model.AutoPrepareScans);
         Assert.False(model.RequireName);
         Assert.False(model.CheckDesignations);
