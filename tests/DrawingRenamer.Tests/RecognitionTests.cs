@@ -50,6 +50,25 @@ public sealed class RecognitionTests : IDisposable
     }
 
     [Fact]
+    public async Task OrderedBatchUiPublishesTheSameFreshVectorRowsAsSingleDocumentCommands()
+    {
+        var paths = new[] { Pdf(NumberedSheet("ABCD.123456.010", 1)), Pdf(NumberedSheet("ABCD.123456.011", 2)) };
+        var serial = new MainViewModel(Path.Combine(folder, "serial.json")) { OcrEnabled = false };
+        var batch = new MainViewModel(Path.Combine(folder, "batch.json")) { OcrEnabled = false };
+        foreach (var path in paths) { serial.Rows.Add(new(path)); batch.Rows.Add(new(path)); }
+        foreach (var row in serial.Rows) await serial.AnalyzeDocumentAsync(row);
+        await batch.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Equal(100d, batch.Progress);
+        Assert.False(batch.Busy);
+        Assert.Equal(paths, batch.Rows.Select(row => row.Source));
+        Assert.Equal(new[] { "ABCD.123456.010", "ABCD.123456.011" }, batch.Rows.Select(row => row.Designation));
+        Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
+
+        static (string Designation, string Name, string Sheet, string Status, bool Confirmed, int Pages, string? Hash) Visible(DocumentRow row) =>
+            (row.Designation, row.DocumentName, row.SheetNumberText, row.Status, row.Confirmed, row.AnalyzedPageCount, row.SourceHash);
+    }
+
+    [Fact]
     public async Task ScannerWaitsForTheWriterAndRequiresOperatorConfirmation()
     {
         var inbox = Directory.CreateDirectory(Path.Combine(folder, "scanner")).FullName;

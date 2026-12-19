@@ -734,34 +734,59 @@ public sealed partial class MainViewModel : ObservableObject
                     Message = "Не удалось загрузить выбранный JSON. Проверьте файл или сбросьте шаблоны в настройках.";
                     return;
                 }
-                var savedPageAlignments = await Task.Run(Renamer.SavedPageAlignments, operation.Token);
+                var analysisOptions = options with { ReadSheetNumber = true, DetectPageAlignment = true,
+                    SavedPageAlignments = await Task.Run(Renamer.SavedPageAlignments, operation.Token) };
                 var processed = 0;
-                for (var index = 0; index < batch.Length; index++)
+                if (CanOverlapFreshRows(batch, force, prepareScans))
                 {
-                    operation.Token.ThrowIfCancellationRequested();
+                    await OrderedDocumentAnalysis.AnalyzeAsync(batch.Select(row => row.Source).ToArray(),
+                        analyzer, analysisOptions, (index, result) => Publish(index, result, false, null),
+                        operation.Token, ShowCurrent);
+                }
+                else
+                {
+                    for (var index = 0; index < batch.Length; index++)
+                    {
+                        operation.Token.ThrowIfCancellationRequested();
+                        var row = batch[index];
+                        var source = row.Source;
+                        var keepConfirmed = !force && row.Confirmed &&
+                            row.ObserveVersion(await Task.Run(() => ReadVersion(source)));
+                        if (keepConfirmed && row.AvailableAlignments is not null)
+                        {
+                            row.MergeEligible = row.AnalyzedPageCount == 1;
+                            Progress = 100d * (index + 1) / batch.Length;
+                            continue;
+                        }
+                        ShowCurrent(index);
+                        var result = await Task.Run(() => analyzer.Analyze(source, analysisOptions, operation.Token));
+                        (Dictionary<int, PageAlignment> Edits, string Message)? prepared = null;
+                        if (prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null)
+                        {
+                            var sameSource = row.SourceHash is null || row.SourceHash == result.SourceHash;
+                            var horizontal = sameSource ? row.HorizontalCropPages.ToHashSet() : [];
+                            var rotations = sameSource ? new Dictionary<int, int>(row.PageRotations) : [];
+                            prepared = await Task.Run(() => PrepareScanPages(source, result, horizontal, rotations,
+                                operation.Token), operation.Token);
+                        }
+                        operation.Token.ThrowIfCancellationRequested();
+                        Publish(index, result, keepConfirmed, prepared);
+                    }
+                }
+                RefreshMergeProposals();
+                analysisClock.Stop();
+                var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
+                    : $"Предложения к объединению: {MergeProposals.Count}";
+                Message = $"Распознано: {processed} · Потраченное время {AnalysisElapsed} · {detail}";
+                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={batch.Length - processed}; ElapsedMs={analysisClock.ElapsedMilliseconds}");
+
+                void ShowCurrent(int index) =>
+                    Message = $"Анализ {index + 1} из {batch.Length} · {batch[index].OriginalName}";
+
+                void Publish(int index, RecognitionResult result, bool keepConfirmed,
+                    (Dictionary<int, PageAlignment> Edits, string Message)? prepared)
+                {
                     var row = batch[index];
-                    var keepConfirmed = !force && row.Confirmed &&
-                        row.ObserveVersion(await Task.Run(() => ReadVersion(row.Source)));
-                    if (keepConfirmed && row.AvailableAlignments is not null)
-                    {
-                        row.MergeEligible = row.AnalyzedPageCount == 1;
-                        Progress = 100d * (index + 1) / batch.Length;
-                        continue;
-                    }
-                    Message = $"Анализ {index + 1} из {batch.Length} · {row.OriginalName}";
-                    var result = await Task.Run(() => analyzer.Analyze(row.Source,
-                        options with { ReadSheetNumber = true, DetectPageAlignment = true,
-                            SavedPageAlignments = savedPageAlignments }, operation.Token));
-                    (Dictionary<int, PageAlignment> Edits, string Message)? prepared = null;
-                    if (prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null)
-                    {
-                        var sameSource = row.SourceHash is null || row.SourceHash == result.SourceHash;
-                        var horizontal = sameSource ? row.HorizontalCropPages.ToHashSet() : [];
-                        var rotations = sameSource ? new Dictionary<int, int>(row.PageRotations) : [];
-                        prepared = await Task.Run(() => PrepareScanPages(row.Source, result, horizontal, rotations,
-                            operation.Token), operation.Token);
-                    }
-                    operation.Token.ThrowIfCancellationRequested();
                     if (requireReview && result.Status == RecognitionStatus.Ready)
                         result = result with { Status = RecognitionStatus.Review, Diagnostic = "Проверьте обе графы и подтвердите значения." };
                     if (keepConfirmed && (result.SourceHash is null || result.SourceHash == row.SourceHash))
@@ -802,12 +827,6 @@ public sealed partial class MainViewModel : ObservableObject
                     processed++;
                     Progress = 100d * (index + 1) / batch.Length;
                 }
-                RefreshMergeProposals();
-                analysisClock.Stop();
-                var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
-                    : $"Предложения к объединению: {MergeProposals.Count}";
-                Message = $"Распознано: {processed} · Потраченное время {AnalysisElapsed} · {detail}";
-                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={batch.Length - processed}; ElapsedMs={analysisClock.ElapsedMilliseconds}");
             });
         }
         finally
@@ -816,6 +835,19 @@ public sealed partial class MainViewModel : ObservableObject
             cancellation = null;
             if (operation.IsCancellationRequested) RefreshMergeProposals();
         }
+    }
+
+    // Confirmed or previously edited rows may depend on live version validation, rotations and crops.
+    // Keep that entire workflow serial; never move its mutations (including ObserveVersion) off the UI thread.
+    internal static bool CanOverlapFreshRows(IReadOnlyList<DocumentRow> rows, bool force, bool prepareScans)
+    {
+        if (force || prepareScans || rows.Count < 2) return false;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return rows.All(row => row.IsFile && row.Included && !row.Confirmed && !row.ManuallyAssigned &&
+            !row.InMergeProposal && row.Result is null && row.SourceHash is null && row.AvailableAlignments is null &&
+            row.Designation.Length == 0 && row.DocumentName.Length == 0 && row.SheetNumberText.Length == 0 &&
+            row.Status == "В очереди" && row.PageRotations.Count == 0 && row.PageAlignments.Count == 0 &&
+            row.PendingPageCrops.Count == 0 && row.HorizontalCropPages.Count == 0 && seen.Add(row.Source));
     }
 
     internal (Dictionary<int, PageAlignment> Edits, string Message) PrepareScanPages(
