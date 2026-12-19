@@ -12,10 +12,10 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly DiagnosticLog? log;
     public MainViewModel(string? settingsPath = null, DiagnosticLog? log = null)
     {
-        this.settingsPath = settingsPath ?? Path.Combine(DataFolder, "settings.json");
+        this.settingsPath = settingsPath ?? Path.Combine(AppStorage.DataFolder, "settings.json");
         this.log = log;
         analyzer = new(log);
-        Renamer = new(Path.Combine(DataFolder, "history.json"), log);
+        Renamer = new(Path.Combine(AppStorage.DataFolder, "history.json"), log);
         Rows.CollectionChanged += (_, args) =>
         {
             if (args.NewItems is null) return;
@@ -187,8 +187,6 @@ public sealed partial class MainViewModel : ObservableObject
     private bool scannerUnavailable;
     private CancellationTokenSource? cancellation;
     private string separator = "_";
-    private static readonly string DataFolder = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DrawingRenamer");
     public RenameService Renamer { get; internal init; }
     public ObservableCollection<DocumentRow> Rows { get; } = [];
     [ObservableProperty] internal partial IReadOnlyList<MergeProposal> MergeProposals { get; set; } = [];

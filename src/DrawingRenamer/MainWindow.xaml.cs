@@ -99,6 +99,12 @@ public sealed partial class MainWindow : Window
         Root.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(QueueCaptureLost), true);
         var version = typeof(MainWindow).Assembly.GetName().Version;
         Title = version is null ? "Drawing Renamer" : $"Drawing Renamer v{version.ToString(3)}";
+        if (AppStorage.IsPreview)
+        {
+            Title += " (предварительная сборка)";
+            UpdatesButton.Visibility = Visibility.Collapsed;
+            StartupUpdatesCheckBox.Visibility = Visibility.Collapsed;
+        }
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "DrawingRenamer.ico"));
         AppWindow.Resize(new(1320, 820));
         ViewModel.PropertyChanged += ViewModelChanged;

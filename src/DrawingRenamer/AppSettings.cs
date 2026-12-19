@@ -8,6 +8,14 @@ internal sealed record AppSettings(int ThemeIndex = 0, string Separator = "_", b
     bool RequireName = false, bool CheckUpdatesOnStartup = true,
     bool CheckDesignations = false, DesignationMask[]? DesignationMasks = null);
 
+internal static class AppStorage
+{
+    internal static bool IsPreview { get; } = File.Exists(Path.Combine(AppContext.BaseDirectory, "DrawingRenamer.preview"));
+    internal static string DataFolder { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        IsPreview ? "DrawingRenamer.Preview" : "DrawingRenamer");
+}
+
 internal static class AppSettingsStore
 {
     private const int MaxBytes = 64 * 1024;
