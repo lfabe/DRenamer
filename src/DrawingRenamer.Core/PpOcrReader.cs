@@ -115,6 +115,13 @@ internal sealed class PpOcrReader(string languages)
     internal static bool ShearCannotImprove(double score, bool hasBoundedConfidence) =>
         hasBoundedConfidence && score >= KnownConfidenceUpperBound - ShearPenalty;
 
+    // ORT owns the contiguous output until the enclosing Run result is disposed.
+    // Consume this view synchronously; preserve legacy flattening for other layouts.
+    internal static ReadOnlySpan<float> BorrowScores(Tensor<float> tensor) =>
+        tensor is DenseTensor<float> { IsReversedStride: false } dense
+            ? dense.Buffer.Span
+            : tensor.ToArray();
+
     private static (int Size, string? Sha256) ReleasedModel(string language) => language switch
     {
         "eslav" => (7911802, "6FD784E3F57CA6876795A2F3B20D04DA41FFBF72B8AAED18DDB8E3E24EA7D5C1"),
@@ -229,7 +236,7 @@ internal sealed class PpOcrReader(string languages)
             var sum = 0d;
             var count = 0;
             var previous = 0;
-            var scores = probabilities.ToArray();
+            var scores = BorrowScores(probabilities);
             for (var time = 0; time < scores.Length; time += classes)
             {
                 var best = 0;
