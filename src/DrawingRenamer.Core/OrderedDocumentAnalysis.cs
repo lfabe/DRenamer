@@ -18,15 +18,20 @@ public static class OrderedDocumentAnalysis
 
     // A faster file can wait behind a slower one after Analyze releases its read handle. Revalidate at
     // ordered delivery and hold the read handle through the UI commit so a replaced drawing is never marked Ready.
-    internal static async Task PublishCurrentAsync(string path, RecognitionResult result,
-        Action<RecognitionResult> publish, CancellationToken token)
+    internal static Task PublishCurrentAsync(string path, RecognitionResult result,
+        Action<RecognitionResult> publish, CancellationToken token) =>
+        WithSourceVersionAsync(path, result.SourceHash, verified =>
+            publish(result.SourceHash is not null && !verified ? SourceChanged() : result), token);
+
+    internal static RecognitionResult SourceChanged() =>
+        new(RecognitionStatus.Review, 0, [], "Исходный PDF изменился или недоступен. Распознайте его повторно.");
+
+    internal static async Task WithSourceVersionAsync(string path, string? expectedHash, Action<bool> publish,
+        CancellationToken token)
     {
-        using var verified = result.SourceHash is { } hash
-            ? await OpenVerifiedAsync(path, hash, token) : null;
+        using var handle = expectedHash is not null ? await OpenVerifiedAsync(path, expectedHash, token) : null;
         token.ThrowIfCancellationRequested();
-        publish(result.SourceHash is not null && verified is null
-            ? new(RecognitionStatus.Review, 0, [], "Исходный PDF изменился или недоступен. Распознайте его повторно.")
-            : result);
+        publish(handle is not null);
     }
 
     private static async Task<FileStream?> OpenVerifiedAsync(string path, string expectedHash, CancellationToken token)
@@ -52,10 +57,11 @@ public static class OrderedDocumentAnalysis
     }
 
     internal static async Task RunAsync<T>(int count, Func<int, CancellationToken, Task<T>> start,
-        Func<int, T, Task> publish, CancellationToken token, Action<int>? current = null)
+        Func<int, T, Task> publish, CancellationToken token, Action<int>? current = null, int capacity = 2)
     {
+        if (capacity is < 1 or > 2) throw new ArgumentOutOfRangeException(nameof(capacity));
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var pending = new Queue<Task<T>>(2);
+        var pending = new Queue<Task<T>>(capacity);
         var next = 0;
         try
         {
@@ -63,7 +69,7 @@ public static class OrderedDocumentAnalysis
             {
                 token.ThrowIfCancellationRequested();
                 current?.Invoke(index);
-                while (pending.Count < 2 && next < count)
+                while (pending.Count < capacity && next < count)
                 {
                     token.ThrowIfCancellationRequested();
                     pending.Enqueue(start(next++, lifetime.Token));

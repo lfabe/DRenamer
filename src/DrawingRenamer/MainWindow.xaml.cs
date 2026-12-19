@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using Microsoft.UI;
@@ -112,6 +112,7 @@ public sealed partial class MainWindow : Window
         ViewModel.Rows.CollectionChanged += QueueRowsChanged;
         var analysisTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         analysisTimer.Tick += (_, _) => UpdateAnalysisClock();
+        UpdateAnalysisClock();
         analysisTimer.Start();
         var scannerTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         scannerTimer.Tick += async (_, _) => await ViewModel.CheckScannerFolderAsync(() => CanChangeDocuments);
@@ -155,8 +156,13 @@ public sealed partial class MainWindow : Window
         if (e.PropertyName == nameof(ViewModel.Message)) UpdateAnalysisClock();
     }
 
-    private void UpdateAnalysisClock() => AnalysisClockText.Text = ViewModel.IsAnalyzing &&
-        ViewModel.Message.StartsWith("Анализ ", StringComparison.Ordinal) ? $" · {ViewModel.AnalysisElapsed}" : "";
+    private void UpdateAnalysisClock()
+    {
+        AnalysisClockText.Text = ViewModel.IsAnalyzing && ViewModel.Message.StartsWith("Анализ ", StringComparison.Ordinal)
+            ? $" · {ViewModel.AnalysisElapsed}" : "";
+        var mode = ViewModel.BatchModeStatus;
+        if (BatchModeText.Text != mode) BatchModeText.Text = mode;
+    }
 
     private void QueueRowsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {

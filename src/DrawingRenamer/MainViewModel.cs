@@ -15,6 +15,7 @@ public sealed partial class MainViewModel : ObservableObject
         this.settingsPath = settingsPath ?? Path.Combine(AppStorage.DataFolder, "settings.json");
         this.log = log;
         analyzer = new(log);
+        ReadForBatch = analyzer.Analyze;
         Renamer = new(Path.Combine(AppStorage.DataFolder, "history.json"), log);
         Rows.CollectionChanged += (_, args) =>
         {
@@ -179,6 +180,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     private readonly DrawingAnalyzer analyzer;
+    internal Func<string, RecognitionOptions, CancellationToken, RecognitionResult> ReadForBatch { private get; init; }
     private readonly HashSet<string> folders = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> individualFiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> excludedFiles = new(StringComparer.OrdinalIgnoreCase);
@@ -719,16 +721,11 @@ public sealed partial class MainViewModel : ObservableObject
         bool prepareScans = false)
     {
         if (Busy || batch.Length == 0) return;
-        var requestedParallel = ParallelPdfAnalysis;
-        var useParallel = requestedParallel && CanOverlapFreshRows(batch, force, prepareScans);
-        var fallback = requestedParallel && !useParallel
-            ? batch.Length < 2 ? "меньше двух PDF"
-                : prepareScans ? "включено выравнивание и обрезка"
-                : force ? "повторное распознавание" : "не все строки новые и независимые"
-            : null;
-        var mode = useParallel ? "CPU, по два PDF"
-            : fallback is null ? "CPU, по одному PDF" : $"CPU, по одному PDF ({fallback})";
-        log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}; RequestedWorkers={(requestedParallel ? 2 : 1)}; ActiveWorkers={(useParallel ? 2 : 1)}; Fallback={fallback ?? "-"}");
+        var limit = ParallelPdfAnalysis ? 2 : 1;
+        var mode = limit == 2 ? "CPU, по два PDF" : "CPU, по одному PDF";
+        batchWorkerLimit = limit;
+        peakBatchWorkers = 0;
+        log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}; RequestedWorkers={limit}; WorkerLimit={limit}; AutoPrepare={prepareScans}");
         using var operation = new CancellationTokenSource();
         cancellation = operation;
         analysisClock.Restart();
@@ -749,48 +746,38 @@ public sealed partial class MainViewModel : ObservableObject
                 var analysisOptions = options with { ReadSheetNumber = true, DetectPageAlignment = true,
                     SavedPageAlignments = await Task.Run(Renamer.SavedPageAlignments, operation.Token) };
                 var processed = 0;
-                if (useParallel)
-                {
-                    await OrderedDocumentAnalysis.AnalyzeAsync(batch.Select(row => row.Source).ToArray(),
-                        analyzer, analysisOptions, (index, result) => Publish(index, result, false, null),
-                        operation.Token, ShowCurrent);
-                }
-                else
-                {
-                    for (var index = 0; index < batch.Length; index++)
-                    {
-                        operation.Token.ThrowIfCancellationRequested();
-                        var row = batch[index];
-                        var source = row.Source;
-                        var keepConfirmed = !force && row.Confirmed &&
-                            row.ObserveVersion(await Task.Run(() => ReadVersion(source)));
-                        if (keepConfirmed && row.AvailableAlignments is not null)
+                // Snapshot on the caller's context. No worker reads a live row, sets UI properties
+                // or writes a PDF. Confirmed rows are version-checked individually, never a batch gate.
+                var jobs = batch.Select(row => new BatchJob(row.Source, row.SourceHash, !force && row.Confirmed,
+                    row.AvailableAlignments is not null,
+                    prepareScans ? [.. row.HorizontalCropPages] : [], prepareScans ? new(row.PageRotations) : new()))
+                    .ToArray();
+                await OrderedDocumentAnalysis.RunAsync(jobs.Length,
+                    (index, stop) => Task.Run(() => ReadBatchJob(jobs[index], analysisOptions, prepareScans, stop), stop),
+                    (index, read) => OrderedDocumentAnalysis.WithSourceVersionAsync(jobs[index].Path, read.ExpectedHash,
+                        verified =>
                         {
-                            row.MergeEligible = row.AnalyzedPageCount == 1;
-                            Progress = 100d * (index + 1) / batch.Length;
-                            continue;
-                        }
-                        ShowCurrent(index);
-                        var result = await Task.Run(() => analyzer.Analyze(source, analysisOptions, operation.Token));
-                        (Dictionary<int, PageAlignment> Edits, string Message)? prepared = null;
-                        if (prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null)
-                        {
-                            var sameSource = row.SourceHash is null || row.SourceHash == result.SourceHash;
-                            var horizontal = sameSource ? row.HorizontalCropPages.ToHashSet() : [];
-                            var rotations = sameSource ? new Dictionary<int, int>(row.PageRotations) : [];
-                            prepared = await Task.Run(() => PrepareScanPages(source, result, horizontal, rotations,
-                                operation.Token), operation.Token);
-                        }
-                        operation.Token.ThrowIfCancellationRequested();
-                        Publish(index, result, keepConfirmed, prepared);
-                    }
-                }
+                            if (read.ExpectedHash is not null && !verified)
+                                Publish(index, OrderedDocumentAnalysis.SourceChanged(), false, null);
+                            else if (read.Result is null) // Unchanged confirmed row with cached alignments.
+                            {
+                                batch[index].ObserveVersion(read.ExpectedHash);
+                                batch[index].MergeEligible = batch[index].AnalyzedPageCount == 1;
+                                Progress = 100d * (index + 1) / batch.Length;
+                            }
+                            else
+                            {
+                                var keep = read.KeepConfirmed && verified && batch[index].ObserveVersion(read.ExpectedHash);
+                                Publish(index, read.Result, keep, read.Prepared);
+                            }
+                        }, operation.Token),
+                    operation.Token, ShowCurrent, limit);
                 RefreshMergeProposals();
                 analysisClock.Stop();
                 var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
                     : $"Предложения к объединению: {MergeProposals.Count}";
-                Message = $"Распознано: {processed} · Потраченное время {AnalysisElapsed} · {mode} · {detail}";
-                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={batch.Length - processed}; ElapsedMs={analysisClock.ElapsedMilliseconds}; ActiveWorkers={(useParallel ? 2 : 1)}; Fallback={fallback ?? "-"}");
+                Message = $"Распознано: {processed} · Потраченное время {AnalysisElapsed} · {mode} (пик: {peakBatchWorkers}) · {detail}";
+                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={batch.Length - processed}; ElapsedMs={analysisClock.ElapsedMilliseconds}; WorkerLimit={limit}; PeakWorkers={peakBatchWorkers}; ActiveWorkers={Volatile.Read(ref activeBatchWorkers)}");
 
                 void ShowCurrent(int index) =>
                     Message = $"Анализ {index + 1} из {batch.Length} · {batch[index].OriginalName}";
@@ -849,17 +836,47 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
-    // Confirmed or previously edited rows may depend on live version validation, rotations and crops.
-    // Keep that entire workflow serial; never move its mutations (including ObserveVersion) off the UI thread.
-    internal static bool CanOverlapFreshRows(IReadOnlyList<DocumentRow> rows, bool force, bool prepareScans)
+    private sealed record BatchJob(string Path, string? SourceHash, bool Confirmed, bool HasAlignments,
+        HashSet<int> Horizontal, Dictionary<int, int> Rotations);
+    private sealed record BatchRead(RecognitionResult? Result, string? ExpectedHash, bool KeepConfirmed,
+        (Dictionary<int, PageAlignment> Edits, string Message)? Prepared);
+
+    private int batchWorkerLimit, activeBatchWorkers, peakBatchWorkers;
+
+    // Sampled by the existing UI timer, never notified from a worker thread. Count actual analyses,
+    // not queued tasks, retained rows, or completed results awaiting an earlier row's publication.
+    internal string BatchModeStatus => IsAnalyzing
+        ? $"CPU · По {(batchWorkerLimit == 2 ? "два" : "одному")} PDF · В работе: {Volatile.Read(ref activeBatchWorkers)}/{batchWorkerLimit}"
+        : $"CPU · По {(ParallelPdfAnalysis ? "два" : "одному")} PDF · Ожидание" +
+            (batchWorkerLimit == 0 ? "" : $" · Прошлый пик: {peakBatchWorkers}");
+
+    private BatchRead ReadBatchJob(BatchJob job, RecognitionOptions options, bool prepareScans, CancellationToken stop)
     {
-        if (force || prepareScans || rows.Count < 2) return false;
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return rows.All(row => row.IsFile && row.Included && !row.Confirmed && !row.ManuallyAssigned &&
-            !row.InMergeProposal && row.Result is null && row.SourceHash is null && row.AvailableAlignments is null &&
-            row.Designation.Length == 0 && row.DocumentName.Length == 0 && row.SheetNumberText.Length == 0 &&
-            row.Status == "В очереди" && row.PageRotations.Count == 0 && row.PageAlignments.Count == 0 &&
-            row.PendingPageCrops.Count == 0 && row.HorizontalCropPages.Count == 0 && seen.Add(row.Source));
+        stop.ThrowIfCancellationRequested();
+        var version = job.Confirmed ? ReadVersion(job.Path) : null;
+        var keep = version is not null && (job.SourceHash is null || job.SourceHash == version);
+        if (keep && job.HasAlignments) return new(null, version, true, null);
+
+        var active = Interlocked.Increment(ref activeBatchWorkers);
+        // Capacity is at most two. A late increment for one must not lower a recorded peak of two.
+        Interlocked.CompareExchange(ref peakBatchWorkers, 1, 0);
+        if (active == 2) Interlocked.Exchange(ref peakBatchWorkers, 2);
+        try
+        {
+            var result = ReadForBatch(job.Path, options, stop);
+            keep &= result.SourceHash is null || result.SourceHash == version;
+            (Dictionary<int, PageAlignment> Edits, string Message)? prepared = null;
+            if (prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null)
+            {
+                var same = job.SourceHash is null || job.SourceHash == result.SourceHash;
+                prepared = PrepareScanPages(job.Path, result, same ? job.Horizontal : new HashSet<int>(),
+                    same ? job.Rotations : new Dictionary<int, int>(), stop);
+            }
+            // Even when Analyze couldn't parse a manually confirmed document, retain its fields
+            // only if the ORIGINAL confirmed version is verified again at the actual UI commit.
+            return new(result, result.SourceHash ?? (keep ? version : null), keep, prepared);
+        }
+        finally { Interlocked.Decrement(ref activeBatchWorkers); }
     }
 
     internal (Dictionary<int, PageAlignment> Edits, string Message) PrepareScanPages(

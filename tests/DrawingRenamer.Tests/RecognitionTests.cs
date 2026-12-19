@@ -66,10 +66,115 @@ public sealed class RecognitionTests : IDisposable
         Assert.Equal(new[] { "ABCD.123456.010", "ABCD.123456.011" }, batch.Rows.Select(row => row.Designation));
         Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
         await batch.AnalyzeCommand.ExecuteAsync(null);
-        Assert.Contains("CPU, по одному PDF (не все строки новые и независимые)", batch.Message);
+        Assert.Contains("CPU, по два PDF", batch.Message);
+        Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
 
         static (string Designation, string Name, string Sheet, string Status, bool Confirmed, int Pages, string? Hash) Visible(DocumentRow row) =>
             (row.Designation, row.DocumentName, row.SheetNumberText, row.Status, row.Confirmed, row.AnalyzedPageCount, row.SourceHash);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TwoPdfCommandOverlapsPreviouslyExaminedRowsWithPreparationAndRetainsConfirmedRows(bool cancel)
+    {
+        var held = Pdf(NumberedSheet("ABCD.123456.010", 1));
+        var paths = new[] { Pdf(ReducedDrawing(297, 420, false)), Pdf(ReducedDrawing(420, 297, false)) };
+        var analyzer = new DrawingAnalyzer();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        var count = 0;
+        var model = new MainViewModel(Path.Combine(folder, "batch-live.json"))
+        {
+            AutoPrepareScans = true, OcrEnabled = false, ParallelPdfAnalysis = true,
+            ReadForBatch = (path, options, token) =>
+            {
+                Assert.Contains(path, paths); // Unchanged confirmed row with cached alignments is skipped.
+                if (Interlocked.Increment(ref count) == 2) entered.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(15), token)) throw new TimeoutException();
+                return analyzer.Analyze(path, options, token);
+            }
+        };
+        var retained = new DocumentRow(held) { Designation = "MANUAL.001", DocumentName = "Ручной ввод" };
+        retained.Confirm(RenameService.Hash(held));
+        retained.SetAvailableAlignments(new Dictionary<int, PageAlignment>());
+        model.Rows.Add(retained);
+        var hashes = paths.Select(RenameService.Hash).ToArray();
+        foreach (var path in paths)
+        {
+            var row = new DocumentRow(path);
+            row.Apply(analyzer.Analyze(path, new(OcrEnabled: false), default));
+            row.Confirmed = false;
+            row.DocumentName = "На проверку";
+            model.Rows.Add(row);
+        }
+        var run = model.AnalyzeCommand.ExecuteAsync(null);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Contains("В работе: 2/2", model.BatchModeStatus);
+            Assert.True(model.Busy);
+            if (cancel) model.CancelCommand.Execute(null);
+        }
+        finally { release.Set(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(model.Busy);
+        Assert.Contains("Ожидание", model.BatchModeStatus);
+        Assert.Equal(("MANUAL.001", "Ручной ввод", true), (retained.Designation, retained.DocumentName, retained.Confirmed));
+        Assert.Equal(hashes, paths.Select(RenameService.Hash));
+        Assert.All(model.Rows.Skip(1), row =>
+        {
+            if (cancel) Assert.Equal("На проверку", row.DocumentName);
+            else { Assert.Equal("А3", Assert.Single(row.PendingPageCrops).Value.Format); Assert.False(row.Confirmed); }
+        });
+        if (!cancel) Assert.Contains("пик: 2", model.Message);
+    }
+
+    [Fact]
+    public async Task ChangedConfirmedDocumentDropsOldFieldsAndPreparedCropsBeforeUiCommit()
+    {
+        var first = Pdf(ReducedDrawing(297, 420, false));
+        var second = Pdf(ReducedDrawing(420, 297, false));
+        var analyzer = new DrawingAnalyzer();
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        var model = new MainViewModel(Path.Combine(folder, "batch-stale.json"))
+        {
+            AutoPrepareScans = true, OcrEnabled = false, ParallelPdfAnalysis = true,
+            ReadForBatch = (path, options, token) =>
+            {
+                if (path == first)
+                {
+                    firstEntered.TrySetResult();
+                    if (!release.Wait(TimeSpan.FromSeconds(15), token)) throw new TimeoutException();
+                }
+                var result = analyzer.Analyze(path, options, token);
+                if (path == second) read.TrySetResult();
+                return result;
+            }
+        };
+        var manual = new DocumentRow(second) { Designation = "MANUAL.002", DocumentName = "Ручной ввод" };
+        manual.Confirm(RenameService.Hash(second)); // No cached layout: still examined, with confirmation protection.
+        model.Rows.Add(new(first));
+        model.Rows.Add(manual);
+        var run = model.AnalyzeCommand.ExecuteAsync(null);
+        try
+        {
+            await Task.WhenAll(read.Task, firstEntered.Task).WaitAsync(TimeSpan.FromSeconds(15));
+            // First read is blocked. Wait for the second's read + crop preflight to exit and queue for ordered publication.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (!model.BatchModeStatus.Contains("В работе: 1/2")) await Task.Delay(10, timeout.Token);
+            File.WriteAllText(second, "changed before publication");
+        }
+        finally { release.Set(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(manual.Confirmed);
+        Assert.Empty(manual.Designation);
+        Assert.Empty(manual.DocumentName);
+        Assert.Null(manual.SourceHash);
+        Assert.Empty(manual.PendingPageCrops);
+        Assert.Contains("изменился", manual.Diagnostic);
     }
 
     [Fact]

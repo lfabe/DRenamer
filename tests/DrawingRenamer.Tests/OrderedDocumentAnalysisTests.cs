@@ -157,28 +157,18 @@ public sealed class OrderedDocumentAnalysisTests
     }
 
     [Fact]
-    public void ParallelPathOnlyAdmitsIndependentFreshRowsWithoutAutoPreparation()
+    public async Task SingleWorkerModeDoesNotStartTheNextReadEarly()
     {
-        var first = new DocumentRow("first.pdf");
-        var other = new DocumentRow("other.pdf");
-        Assert.True(Eligible(first, other));
-        Assert.False(Eligible(first));
-        Assert.False(Eligible(first, new DocumentRow("FIRST.pdf")));
-        Assert.False(MainViewModel.CanOverlapFreshRows([first, other], force: false, prepareScans: true));
-        Assert.False(MainViewModel.CanOverlapFreshRows([first, other], force: true, prepareScans: false));
-        other.Confirmed = true;
-        Assert.False(Eligible(first, other));
-        other.Confirmed = false;
-        other.PageRotations[1] = 1;
-        Assert.False(Eligible(first, other));
-        other.PageRotations.Clear();
-        other.DocumentName = "Ручной ввод";
-        Assert.False(Eligible(first, other));
-        other = new DocumentRow("other.pdf");
-        other.Apply(new(RecognitionStatus.Review, 1, [], "review") { SourceHash = "examined" });
-        Assert.False(Eligible(first, other));
-
-        static bool Eligible(params DocumentRow[] rows) =>
-            MainViewModel.CanOverlapFreshRows(rows, force: false, prepareScans: false);
+        var gate = Signal();
+        var events = new List<string>();
+        var run = OrderedDocumentAnalysis.RunAsync(2, (i, _) =>
+        {
+            events.Add($"start{i}");
+            return i == 0 ? gate.Task : Task.FromResult(i);
+        }, (i, _) => { events.Add($"publish{i}"); return Task.CompletedTask; }, default, capacity: 1);
+        Assert.Equal(new[] { "start0" }, events);
+        gate.SetResult(0);
+        await run.WaitAsync(Timeout);
+        Assert.Equal(new[] { "start0", "publish0", "start1", "publish1" }, events);
     }
 }

@@ -490,11 +490,14 @@
             </Border>
         </Grid>
         <Grid Grid.Row="3" ColumnSpacing="14">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
             <TextBlock TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionTextBlockStyle}">
                 <Run Text="{x:Bind ViewModel.Message, Mode=OneWay}"/><Run x:Name="AnalysisClockText"/>
             </TextBlock>
-            <ProgressBar Grid.Column="1" Value="{x:Bind ViewModel.Progress, Mode=OneWay}" Maximum="100"
+            <TextBlock x:Name="BatchModeText" Grid.Column="1" VerticalAlignment="Center"
+                       Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold"
+                       AutomationProperties.Name="Режим обработки PDF"/>
+            <ProgressBar Grid.Column="2" Value="{x:Bind ViewModel.Progress, Mode=OneWay}" Maximum="100"
                          AutomationProperties.Name="Ход обработки"/>
         </Grid>
     </Grid>
