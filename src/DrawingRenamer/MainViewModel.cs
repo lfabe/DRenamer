@@ -37,6 +37,7 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty] public partial bool ScannerWatchEnabled { get; set; }
     [ObservableProperty] public partial bool SplitScanBatches { get; set; }
     [ObservableProperty] public partial bool AutoPrepareScans { get; set; }
+    [ObservableProperty] public partial bool ParallelPdfAnalysis { get; set; } = true;
     [ObservableProperty] public partial bool RequireName { get; set; }
     [ObservableProperty] public partial bool CheckUpdatesOnStartup { get; set; } = true;
     [ObservableProperty] public partial DateTimeOffset? ScannerCreatedAfter { get; set; }
@@ -69,7 +70,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             var settings = new AppSettings(ThemeIndex, SeparatorInput, OcrEnabled, Languages, TemplatePath,
                 scannerInbox?.Folder, ScannerWatchEnabled, ScannerCreatedAfter, SplitScanBatches, AutoPrepareScans, RequireName,
-                CheckUpdatesOnStartup, CheckDesignations, DesignationMasks.ToArray());
+                CheckUpdatesOnStartup, CheckDesignations, DesignationMasks.ToArray(), ParallelPdfAnalysis);
             if (await SaveSettingsFileAsync(settings)) ReportSettings("Настройки сохранены.");
         });
     }
@@ -120,6 +121,7 @@ public sealed partial class MainViewModel : ObservableObject
             ScannerCreatedAfter = settings.ScannerCreatedAfter;
         SplitScanBatches = settings.SplitScanBatches;
         AutoPrepareScans = settings.AutoPrepareScans;
+        ParallelPdfAnalysis = settings.ParallelPdfAnalysis;
         RequireName = settings.RequireName;
         CheckUpdatesOnStartup = settings.CheckUpdatesOnStartup;
         DesignationMasks.Clear();
@@ -153,6 +155,7 @@ public sealed partial class MainViewModel : ObservableObject
     partial void OnThemeIndexChanged(int value) => SettingsMessage = "";
     partial void OnOcrEnabledChanged(bool value) => SettingsMessage = "";
     partial void OnLanguagesChanged(string value) => SettingsMessage = "";
+    partial void OnParallelPdfAnalysisChanged(bool value) => SettingsMessage = "";
     partial void OnAutoPrepareScansChanged(bool value) => SettingsMessage = "";
     partial void OnCheckUpdatesOnStartupChanged(bool value) => SettingsMessage = "";
     partial void OnRequireNameChanged(bool value)
@@ -716,7 +719,16 @@ public sealed partial class MainViewModel : ObservableObject
         bool prepareScans = false)
     {
         if (Busy || batch.Length == 0) return;
-        log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}");
+        var requestedParallel = ParallelPdfAnalysis;
+        var useParallel = requestedParallel && CanOverlapFreshRows(batch, force, prepareScans);
+        var fallback = requestedParallel && !useParallel
+            ? batch.Length < 2 ? "меньше двух PDF"
+                : prepareScans ? "включено выравнивание и обрезка"
+                : force ? "повторное распознавание" : "не все строки новые и независимые"
+            : null;
+        var mode = useParallel ? "CPU, по два PDF"
+            : fallback is null ? "CPU, по одному PDF" : $"CPU, по одному PDF ({fallback})";
+        log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}; RequestedWorkers={(requestedParallel ? 2 : 1)}; ActiveWorkers={(useParallel ? 2 : 1)}; Fallback={fallback ?? "-"}");
         using var operation = new CancellationTokenSource();
         cancellation = operation;
         analysisClock.Restart();
@@ -737,7 +749,7 @@ public sealed partial class MainViewModel : ObservableObject
                 var analysisOptions = options with { ReadSheetNumber = true, DetectPageAlignment = true,
                     SavedPageAlignments = await Task.Run(Renamer.SavedPageAlignments, operation.Token) };
                 var processed = 0;
-                if (CanOverlapFreshRows(batch, force, prepareScans))
+                if (useParallel)
                 {
                     await OrderedDocumentAnalysis.AnalyzeAsync(batch.Select(row => row.Source).ToArray(),
                         analyzer, analysisOptions, (index, result) => Publish(index, result, false, null),
@@ -777,8 +789,8 @@ public sealed partial class MainViewModel : ObservableObject
                 analysisClock.Stop();
                 var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {batch.Length - processed}"
                     : $"Предложения к объединению: {MergeProposals.Count}";
-                Message = $"Распознано: {processed} · Потраченное время {AnalysisElapsed} · {detail}";
-                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={batch.Length - processed}; ElapsedMs={analysisClock.ElapsedMilliseconds}");
+                Message = $"Распознано: {processed} · Потраченное время {AnalysisElapsed} · {mode} · {detail}";
+                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={batch.Length - processed}; ElapsedMs={analysisClock.ElapsedMilliseconds}; ActiveWorkers={(useParallel ? 2 : 1)}; Fallback={fallback ?? "-"}");
 
                 void ShowCurrent(int index) =>
                     Message = $"Анализ {index + 1} из {batch.Length} · {batch[index].OriginalName}";

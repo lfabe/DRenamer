@@ -16,6 +16,8 @@ public sealed class SettingsTests : IDisposable
         first.ScannerWatchEnabled = true;
         first.ScannerCreatedAfter = DateTimeOffset.Now.AddHours(-3);
         first.SplitScanBatches = true;
+        Assert.True(first.ParallelPdfAnalysis);
+        first.ParallelPdfAnalysis = false;
         first.AutoPrepareScans = true;
         first.RequireName = true;
         first.CheckDesignations = true;
@@ -37,6 +39,7 @@ public sealed class SettingsTests : IDisposable
         Assert.Equal(first.ScannerCreatedAfter, restored.ScannerCreatedAfter);
         Assert.True(restored.SplitScanBatches);
         Assert.True(restored.AutoPrepareScans);
+        Assert.False(restored.ParallelPdfAnalysis);
         Assert.True(restored.RequireName);
         Assert.True(restored.CheckDesignations);
         Assert.Equal("КК ВМ ЦЦ.ЦЦ.ЦЦ.ЦЦ.ЦЦЦ", Assert.Single(restored.DesignationMasks).Pattern);
