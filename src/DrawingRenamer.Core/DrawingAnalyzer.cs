@@ -485,11 +485,16 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             }
             if (scan?.NameWithDescenders is { } extended && extended != candidate.Regions.Name)
             {
-                var restored = Read(extended, preferEnglish: englishFirst);
-                if (restored.Confidence >= .75 && RestoresCyrillicR(NormalizeName(result.Text), NormalizeName(restored.Text)))
+                var original = NormalizeName(result.Text);
+                // The expanded crop can only replace a recognized lowercase в or о with р.
+                if (MayRestoreCyrillicR(original))
                 {
-                    result = restored;
-                    candidate = candidate with { Regions = candidate.Regions with { Name = extended } };
+                    var restored = Read(extended, preferEnglish: englishFirst);
+                    if (restored.Confidence >= .75 && RestoresCyrillicR(original, NormalizeName(restored.Text)))
+                    {
+                        result = restored;
+                        candidate = candidate with { Regions = candidate.Regions with { Name = extended } };
+                    }
                 }
             }
             name = NormalizeOcrName(result.Text);
@@ -535,11 +540,20 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         }
     }
 
+    internal static bool MayRestoreCyrillicR(string original)
+    {
+        foreach (var character in original)
+            if (CanReplaceWithCyrillicR(character)) return true;
+        return false;
+    }
+
+    private static bool CanReplaceWithCyrillicR(char character) => character is 'в' or 'о';
+
     internal static bool RestoresCyrillicR(string original, string restored)
     {
         if (original.Length != restored.Length || original == restored) return false;
         for (var i = 0; i < original.Length; i++)
-            if (original[i] != restored[i] && !(restored[i] == 'р' && original[i] is 'в' or 'о')) return false;
+            if (original[i] != restored[i] && !(restored[i] == 'р' && CanReplaceWithCyrillicR(original[i]))) return false;
         return true;
     }
 
