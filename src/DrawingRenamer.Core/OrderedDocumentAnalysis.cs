@@ -62,8 +62,64 @@ public static class OrderedDocumentAnalysis
         return null;
     }
 
+    internal static async Task RunBatchAsync<T>(int count, Func<int, CancellationToken, Task<T>> start,
+        Func<int, T, Task> publish, CancellationToken token, Action<int>? current, int requested,
+        Action<int> limitChanged, bool allowProbe = true, AutoPdfPolicy? auto = null,
+        Action<int, int, TimeSpan, int>? windowCompleted = null,
+        Func<int, T, AutoPdfWork>? measureWork = null, TimeProvider? clock = null)
+    {
+        if (requested != AutoPdfPolicy.Auto)
+        {
+            limitChanged(requested);
+            await RunAsync(count, start, publish, token, current, requested);
+            return;
+        }
+
+        auto ??= AutoPdfPolicy.ForCurrentProcess();
+        auto.Prepare(count, allowProbe);
+        clock ??= TimeProvider.System;
+        for (var offset = 0; offset < count;)
+        {
+            token.ThrowIfCancellationRequested();
+            var width = auto.LimitNow();
+            var size = auto.NextWindow(count - offset);
+            var effective = width;
+            limitChanged(width);
+            bool measuring = auto.IsExploring;
+            var batchStart = measuring ? clock.GetTimestamp() : 0;
+            var work = new AutoPdfWindow();
+            int Admission()
+            {
+                var limit = auto.LimitNow();
+                if (effective != limit)
+                {
+                    effective = limit;
+                    limitChanged(limit);
+                }
+                return limit;
+            }
+            // Finish a bounded window before evaluating throughput. Publication remains in original order.
+            await RunAsync(size, (i, stop) => start(offset + i, stop),
+                async (i, value) =>
+                {
+                    await publish(offset + i, value);
+                    if (measuring && auto.IsExploring)
+                        work = work.Add(measureWork?.Invoke(offset + i, value) ?? new AutoPdfWork(1, 1024));
+                }, token,
+                current is null ? null : i => current(offset + i), width, Admission);
+            offset += size;
+            if (measuring)
+            {
+                var elapsed = clock.GetElapsedTime(batchStart);
+                auto.Observe(work, elapsed, count - offset);
+                windowCompleted?.Invoke(effective, size, elapsed, auto.LimitNow());
+            }
+        }
+    }
+
     internal static async Task RunAsync<T>(int count, Func<int, CancellationToken, Task<T>> start,
-        Func<int, T, Task> publish, CancellationToken token, Action<int>? current = null, int capacity = 2)
+        Func<int, T, Task> publish, CancellationToken token, Action<int>? current = null, int capacity = 2,
+        Func<int>? admissionLimit = null)
     {
         if (!WorkerLimits.Contains(capacity)) throw new ArgumentOutOfRangeException(nameof(capacity));
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -75,7 +131,7 @@ public static class OrderedDocumentAnalysis
             {
                 token.ThrowIfCancellationRequested();
                 current?.Invoke(index);
-                while (pending.Count < capacity && next < count)
+                while (next < count && pending.Count < (admissionLimit?.Invoke() ?? capacity))
                 {
                     token.ThrowIfCancellationRequested();
                     pending.Enqueue(start(next++, lifetime.Token));

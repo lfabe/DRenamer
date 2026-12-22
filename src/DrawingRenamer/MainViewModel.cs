@@ -44,7 +44,8 @@ public sealed partial class MainViewModel : ObservableObject
         get => pdfWorkerLimit;
         set
         {
-            if (!OrderedDocumentAnalysis.WorkerLimits.Contains(value) || !SetProperty(ref pdfWorkerLimit, value)) return;
+            if ((value != AutoPdfPolicy.Auto && !OrderedDocumentAnalysis.WorkerLimits.Contains(value)) ||
+                !SetProperty(ref pdfWorkerLimit, value)) return;
             OnPropertyChanged(nameof(PdfWorkerIndex));
             OnPropertyChanged(nameof(ParallelPdfAnalysis));
             SettingsMessage = "";
@@ -53,16 +54,18 @@ public sealed partial class MainViewModel : ObservableObject
     // Compatibility with launchers for the earlier one/two-worker preview.
     public bool ParallelPdfAnalysis
     {
-        get => PdfWorkerLimit > 1;
+        get => PdfWorkerLimit != 1;
         set => PdfWorkerLimit = value ? 2 : 1;
     }
     public int PdfWorkerIndex
     {
-        get => OrderedDocumentAnalysis.WorkerLimits.IndexOf(PdfWorkerLimit);
+        get => PdfWorkerLimit == AutoPdfPolicy.Auto ? OrderedDocumentAnalysis.WorkerLimits.Length
+            : OrderedDocumentAnalysis.WorkerLimits.IndexOf(PdfWorkerLimit);
         set
         {
             var limits = OrderedDocumentAnalysis.WorkerLimits;
             if ((uint)value < (uint)limits.Length) PdfWorkerLimit = limits[value];
+            else if (value == limits.Length) PdfWorkerLimit = AutoPdfPolicy.Auto;
         }
     }
     [ObservableProperty] public partial bool RequireName { get; set; }
@@ -148,7 +151,7 @@ public sealed partial class MainViewModel : ObservableObject
             ScannerCreatedAfter = settings.ScannerCreatedAfter;
         SplitScanBatches = settings.SplitScanBatches;
         AutoPrepareScans = settings.AutoPrepareScans;
-        PdfWorkerLimit = settings.PdfWorkerLimit is { } limit && OrderedDocumentAnalysis.WorkerLimits.Contains(limit)
+        PdfWorkerLimit = settings.PdfWorkerLimit is { } limit && (limit == AutoPdfPolicy.Auto || OrderedDocumentAnalysis.WorkerLimits.Contains(limit))
             ? limit : settings.ParallelPdfAnalysis ? 2 : 1;
         RequireName = settings.RequireName;
         CheckUpdatesOnStartup = settings.CheckUpdatesOnStartup;
@@ -216,7 +219,11 @@ public sealed partial class MainViewModel : ObservableObject
     private ScannerInbox? scannerInbox;
     private bool checkingScanner;
     private bool scannerUnavailable;
+    private readonly object batchEndGate = new();
     private CancellationTokenSource? cancellation;
+    internal Func<AutoPdfResources> AutoWorkerResources { private get; init; } = AutoPdfPolicy.CurrentResources;
+    internal TimeProvider WorkerClock { private get; init; } = TimeProvider.System;
+    internal Func<string, AutoPdfProfile, int, bool> StoreAutoLimit { private get; init; } = AutoPdfCache.Save;
     private string separator = "_";
     public RenameService Renamer { get; internal init; }
     public ObservableCollection<DocumentRow> Rows { get; } = [];
@@ -748,8 +755,12 @@ public sealed partial class MainViewModel : ObservableObject
     {
         if (Busy || batch.Length == 0) return;
         var limit = PdfWorkerLimit;
-        var mode = $"CPU, по {WorkerCountText(limit)} PDF";
-        batchWorkerLimit = limit;
+        var automatic = limit == AutoPdfPolicy.Auto;
+        batchAutomatic = automatic;
+        batchAutoCached = false;
+        var mode = automatic ? "CPU, Авто" : $"CPU, по {WorkerCountText(limit)} PDF";
+        batchWorkerLimit = automatic ? 0 : limit;
+        var maximumLimit = batchWorkerLimit;
         peakBatchWorkers = 0;
         using var load = log is null ? null : BatchLoadMonitor.Start();
         var outcome = "Interrupted";
@@ -757,9 +768,9 @@ public sealed partial class MainViewModel : ObservableObject
         var preserved = 0;
         var verifiedSources = log is null ? null : new string?[batch.Length];
         var runInfo = log is null ? null : $"Files={batch.Length}; ConfirmedAtStart={batch.Count(r => r.Confirmed)}; PreviouslyExamined={batch.Count(r => r.SourceHash is not null)}; OCR={OcrEnabled}; Languages={Languages}; AutoPrepare={prepareScans}; Force={force}; RequireReview={requireReview}; RequireName={RequireName}; CheckDesignations={CheckDesignations}; CustomTemplates={TemplatePath is not null}";
-        log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}; RequestedWorkers={limit}; WorkerLimit={limit}; AutoPrepare={prepareScans}");
+        log?.Info("Analysis", $"Started. Files={batch.Length}; Force={force}; OCR={OcrEnabled}; Languages={Languages}; Templates={TemplatePath ?? "built-in"}; RequestedWorkers={limit}; WorkerLimit={(automatic ? "pending" : limit.ToString())}; AutoPrepare={prepareScans}; Auto={automatic}");
         using var operation = new CancellationTokenSource();
-        cancellation = operation;
+        lock (batchEndGate) cancellation = operation;
         analysisClock.Restart();
         Progress = 0;
         try
@@ -783,11 +794,43 @@ public sealed partial class MainViewModel : ObservableObject
                     row.AvailableAlignments is not null,
                     prepareScans ? [.. row.HorizontalCropPages] : [], prepareScans ? new(row.PageRotations) : new()))
                     .ToArray();
-                await OrderedDocumentAnalysis.RunAsync(jobs.Length,
+                AutoPdfPolicy? auto = null;
+                AutoPdfProfile? profile = null;
+                string? cachePath = null;
+                var cacheEligible = automatic && jobs.All(job => !job.Confirmed);
+                long[] sizes = [];
+                if (automatic)
+                {
+                    var initial = AutoWorkerResources();
+                    int? cached = null;
+                    cachePath = AutoPdfCache.PathFor(settingsPath);
+                    if (cacheEligible)
+                    {
+                        (sizes, profile, cached) = await Task.Run(() =>
+                        {
+                            var lengths = AutoPdfCache.ReadSizes(jobs.Select(j => j.Path), operation.Token);
+                            var key = AutoPdfCache.MakeProfile(initial, analysisOptions, prepareScans, lengths);
+                            return (lengths, key, key is null ? null : AutoPdfCache.Find(cachePath, key));
+                        }, operation.Token);
+                        cacheEligible = profile is not null;
+                    }
+                    auto = new AutoPdfPolicy(AutoWorkerResources, initial, cached);
+                    batchAutoCached = auto.IsCached;
+                    log?.Info("AutoWorkers", $"CacheHit={batchAutoCached}; ProfileResourceCap={initial.Cap}; EffectiveProcessors={initial.Processors}; QueueBand={AutoPdfCache.QueueBand(jobs.Length)}; SavedWorkers={cached}");
+                    if (batchAutoCached) mode = "CPU, Авто (сохранённый режим)";
+                }
+                await OrderedDocumentAnalysis.RunBatchAsync(jobs.Length,
                     (index, stop) => Task.Run(() => ReadBatchJob(jobs[index], analysisOptions, prepareScans, stop), stop),
                     (index, read) => OrderedDocumentAnalysis.WithSourceVersionAsync(jobs[index].Path, read.ExpectedHash,
                         verified =>
                         {
+                            if (automatic && (!verified || read.Result is null || read.KeepConfirmed || !read.PreparationCompleted ||
+                                read.Result.Status == RecognitionStatus.Error || read.Result.FailedPageCount != 0 ||
+                                read.Result.HadTimingFallback || read.Result.PageCount <= 0))
+                            {
+                                cacheEligible = false;
+                                auto!.Invalidate("failed, partial, preserved or source changed");
+                            }
                             // Only a freshly analyzed and version-checked source is OCR comparison evidence.
                             if (verifiedSources is not null && verified && read.Result is not null && !read.KeepConfirmed)
                                 verifiedSources[index] = read.ExpectedHash;
@@ -806,14 +849,53 @@ public sealed partial class MainViewModel : ObservableObject
                                 Publish(index, read.Result, keep, read.Prepared);
                             }
                         }, operation.Token),
-                    operation.Token, ShowCurrent, limit);
+                    operation.Token, ShowCurrent, limit, UpdateWorkerLimit, allowProbe: cacheEligible, auto: auto,
+                    windowCompleted: (workers, documents, elapsed, next) => log?.Info("AutoWorkers",
+                        FormattableString.Invariant($"WindowWorkers={workers}; Documents={documents}; ElapsedMs={elapsed.TotalMilliseconds:0.###}; NextWorkers={next}; Reason={auto?.Reason}")),
+                    measureWork: (i, read) => new(read.Result?.PageCount ?? 0, sizes.Length == jobs.Length ? sizes[i] : 0),
+                    clock: WorkerClock);
+
+                void UpdateWorkerLimit(int value)
+                {
+                    batchWorkerLimit = value;
+                    maximumLimit = Math.Max(maximumLimit, value);
+                    if (automatic) log?.Info("AutoWorkers", $"WorkerLimit={value}; PeakLimit={maximumLimit}");
+                }
                 RefreshMergeProposals();
                 analysisClock.Stop();
+                if (automatic)
+                {
+                    // Linearization point: all indexed results are drained AND have passed version checking.
+                    // Cancel before here prevents learning; after here the completed analysis cannot become Cancelled
+                    // while best-effort cache IO is in flight. Busy still covers those writes.
+                    lock (batchEndGate)
+                    {
+                        operation.Token.ThrowIfCancellationRequested();
+                        if (ReferenceEquals(cancellation, operation)) cancellation = null;
+                    }
+                    if (cacheEligible && processed == jobs.Length && auto?.LearnedLimit is { } learned &&
+                        profile is not null && cachePath is not null)
+                    {
+                        var saved = await Task.Run(() =>
+                        {
+                            var now = AutoWorkerResources();
+                            if (now.Processors != profile.Processors || now.Cap != profile.ResourceCap) return false;
+                            var finalSizes = AutoPdfCache.ReadSizes(jobs.Select(j => j.Path), default);
+                            if (!sizes.SequenceEqual(finalSizes) || AutoPdfCache.MakeProfile(now, analysisOptions,
+                                prepareScans, finalSizes) != profile) return false;
+                            return StoreAutoLimit(cachePath, profile, learned);
+                        });
+                        log?.Info("AutoWorkers", $"CacheSaved={saved}; LearnedWorkers={learned}; Reason={auto.Reason}");
+                    }
+                    batchWorkerLimit = auto!.LimitNow();
+                    log?.Info("AutoWorkers", $"FinalLimit={batchWorkerLimit}; PeakLimit={maximumLimit}; PeakActive={peakBatchWorkers}; CacheHit={batchAutoCached}; Reason={auto.Reason}");
+                    mode += $" · итоговый лимит: {batchWorkerLimit}";
+                }
                 var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {preserved}"
                     : $"Предложения к объединению: {MergeProposals.Count}";
                 Message = $"Распознано: {processed} · Потраченное время {AnalysisElapsed} · {mode} (пик: {peakBatchWorkers}) · {detail}";
                 outcome = "Completed";
-                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={preserved}; ElapsedMs={analysisClock.ElapsedMilliseconds}; WorkerLimit={limit}; PeakWorkers={peakBatchWorkers}; ActiveWorkers={Volatile.Read(ref activeBatchWorkers)}");
+                log?.Info("Analysis", $"Completed. Processed={processed}; Preserved={preserved}; ElapsedMs={analysisClock.ElapsedMilliseconds}; WorkerLimit={maximumLimit}; PeakWorkers={peakBatchWorkers}; ActiveWorkers={Volatile.Read(ref activeBatchWorkers)}; Auto={automatic}");
 
                 void ShowCurrent(int index) =>
                     Message = $"Анализ {index + 1} из {batch.Length} · {batch[index].OriginalName}";
@@ -878,9 +960,9 @@ public sealed partial class MainViewModel : ObservableObject
                         Rotations = r.PageRotations, Alignments = r.PageAlignments, PendingCrops = r.PendingPageCrops,
                         CandidateName = r.SelectedCandidate?.Name, CandidatePage = r.SelectedCandidate?.Page
                     })) : BatchFingerprint.Unavailable;
-                log!.Info("BatchLoad", $"Outcome={result}; WorkerLimit={limit}; PeakWorkers={Volatile.Read(ref peakBatchWorkers)}; {runInfo}; Processed={processed}; Preserved={preserved}; {metrics}; {evidence}");
+                log!.Info("BatchLoad", $"Outcome={result}; WorkerLimit={maximumLimit}; PeakWorkers={Volatile.Read(ref peakBatchWorkers)}; Auto={automatic}; {runInfo}; Processed={processed}; Preserved={preserved}; {metrics}; {evidence}");
             }
-            cancellation = null;
+            lock (batchEndGate) if (ReferenceEquals(cancellation, operation)) cancellation = null;
             if (operation.IsCancellationRequested) RefreshMergeProposals();
         }
     }
@@ -888,18 +970,22 @@ public sealed partial class MainViewModel : ObservableObject
     private sealed record BatchJob(string Path, string? SourceHash, bool Confirmed, bool HasAlignments,
         HashSet<int> Horizontal, Dictionary<int, int> Rotations);
     private sealed record BatchRead(RecognitionResult? Result, string? ExpectedHash, bool KeepConfirmed,
-        (Dictionary<int, PageAlignment> Edits, string Message)? Prepared);
+        (Dictionary<int, PageAlignment> Edits, string Message)? Prepared, bool PreparationCompleted = true);
 
     private int batchWorkerLimit, activeBatchWorkers, peakBatchWorkers;
+    private bool batchAutomatic, batchAutoCached;
 
     private static string WorkerCountText(int count) => count switch { 1 => "одному", 2 => "два", _ => count.ToString() };
 
     // Sampled by the existing UI timer, never notified from a worker thread. Count actual analyses,
     // not queued tasks, retained rows, or completed results awaiting an earlier row's publication.
     internal string BatchModeStatus => IsAnalyzing
-        ? $"CPU · По {WorkerCountText(batchWorkerLimit)} PDF · В работе: {Volatile.Read(ref activeBatchWorkers)}/{batchWorkerLimit}"
-        : $"CPU · По {WorkerCountText(PdfWorkerLimit)} PDF · Ожидание" +
-            (batchWorkerLimit == 0 ? "" : $" · Прошлый пик: {Volatile.Read(ref peakBatchWorkers)}/{batchWorkerLimit}");
+        ? batchAutomatic
+            ? $"CPU · Авто{(batchAutoCached ? " (из кэша)" : "")} · В работе: {Volatile.Read(ref activeBatchWorkers)} · Лимит: {batchWorkerLimit}"
+            : $"CPU · По {WorkerCountText(batchWorkerLimit)} PDF · В работе: {Volatile.Read(ref activeBatchWorkers)}/{batchWorkerLimit}"
+        : (PdfWorkerLimit == AutoPdfPolicy.Auto ? "CPU · Авто · Ожидание" : $"CPU · По {WorkerCountText(PdfWorkerLimit)} PDF · Ожидание") +
+            (batchWorkerLimit == 0 ? "" : batchAutomatic ? $" · Последний лимит: {batchWorkerLimit}; пик: {Volatile.Read(ref peakBatchWorkers)}"
+                : $" · Прошлый пик: {Volatile.Read(ref peakBatchWorkers)}/{batchWorkerLimit}");
 
     private BatchRead ReadBatchJob(BatchJob job, RecognitionOptions options, bool prepareScans, CancellationToken stop)
     {
@@ -921,16 +1007,17 @@ public sealed partial class MainViewModel : ObservableObject
         {
             var result = ReadForBatch(job.Path, options, stop);
             keep &= result.SourceHash is null || result.SourceHash == version;
+            bool preparationCompleted = true;
             (Dictionary<int, PageAlignment> Edits, string Message)? prepared = null;
             if (prepareScans && result.Status != RecognitionStatus.Error && result.SourceHash is not null)
             {
                 var same = job.SourceHash is null || job.SourceHash == result.SourceHash;
                 prepared = PrepareScanPages(job.Path, result, same ? job.Horizontal : new HashSet<int>(),
-                    same ? job.Rotations : new Dictionary<int, int>(), stop);
+                    same ? job.Rotations : new Dictionary<int, int>(), stop, out preparationCompleted);
             }
             // Even when Analyze couldn't parse a manually confirmed document, retain its fields
             // only if the ORIGINAL confirmed version is verified again at the actual UI commit.
-            return new(result, result.SourceHash ?? (keep ? version : null), keep, prepared);
+            return new(result, result.SourceHash ?? (keep ? version : null), keep, prepared, preparationCompleted);
         }
         finally { Interlocked.Decrement(ref activeBatchWorkers); }
     }
@@ -938,7 +1025,13 @@ public sealed partial class MainViewModel : ObservableObject
     internal (Dictionary<int, PageAlignment> Edits, string Message) PrepareScanPages(
         string path, RecognitionResult result, IReadOnlySet<int> horizontalPages,
         IReadOnlyDictionary<int, int> rotations, CancellationToken token)
+        => PrepareScanPages(path, result, horizontalPages, rotations, token, out _);
+
+    private (Dictionary<int, PageAlignment> Edits, string Message) PrepareScanPages(
+        string path, RecognitionResult result, IReadOnlySet<int> horizontalPages,
+        IReadOnlyDictionary<int, int> rotations, CancellationToken token, out bool complete)
     {
+        complete = true;
         var edits = new Dictionary<int, PageAlignment>();
         var cropped = 0;
         var recovered = 0;
@@ -950,7 +1043,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             using var input = File.OpenRead(path);
             if (result.SourceHash is null || RenameService.Hash(input) != result.SourceHash)
-                return (edits, "PDF изменился. Распознайте его повторно.");
+            { complete = false; return (edits, "PDF изменился. Распознайте его повторно."); }
             var renderer = new PdfRenderer();
             for (var number = 1; number <= result.PageCount; number++)
             {
@@ -980,12 +1073,14 @@ public sealed partial class MainViewModel : ObservableObject
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
                 {
+                    complete = false;
                     log?.Warning("ScanPreparation", $"Cannot crop. Source={path}; Page={number}", ex);
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
+            complete = false;
             log?.Warning("ScanPreparation", $"Cannot prepare. Source={path}", ex);
             return ([], "Не удалось подготовить скан. Проверьте доступ к PDF и распознайте его повторно.");
         }
@@ -1005,7 +1100,7 @@ public sealed partial class MainViewModel : ObservableObject
     internal static string FormatAnalysisTime(TimeSpan elapsed) => $"{(int)elapsed.TotalMinutes:00}:{elapsed.Seconds:00}";
 
     [RelayCommand]
-    private void Cancel() => cancellation?.Cancel();
+    private void Cancel() { lock (batchEndGate) cancellation?.Cancel(); }
 
     public async Task ReadAsync(DocumentRow row, int page, FieldRegions regions, int turn)
     {

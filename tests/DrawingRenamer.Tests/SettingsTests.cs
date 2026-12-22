@@ -71,6 +71,7 @@ public sealed class SettingsTests : IDisposable
     [InlineData(2, 4)]
     [InlineData(3, 8)]
     [InlineData(4, 16)]
+    [InlineData(5, 0)]
     public async Task EveryListedWorkerModeRoundTripsThroughSettings(int index, int limit)
     {
         var model = new MainViewModel(SettingsFile) { PdfWorkerIndex = index };
@@ -80,7 +81,7 @@ public sealed class SettingsTests : IDisposable
         await restored.LoadSettingsAsync();
         Assert.Equal(index, restored.PdfWorkerIndex);
         Assert.Equal(limit, restored.PdfWorkerLimit);
-        Assert.Equal(limit > 1, AppSettingsStore.Load(SettingsFile).ParallelPdfAnalysis); // Older preview can still read it.
+        Assert.Equal(limit != 1, AppSettingsStore.Load(SettingsFile).ParallelPdfAnalysis); // Older preview can still read it.
     }
 
     [Fact]

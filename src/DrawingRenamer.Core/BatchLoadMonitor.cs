@@ -62,6 +62,32 @@ internal sealed class BatchLoadMonitor : IDisposable
         stats.Add(new(Stopwatch.GetTimestamp(), processTicks, idle, total, workSet, available), capacity);
     }
 
+    internal static long? AvailableHeadroomMiB()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var mem = new Native.MemoryStatus { Length = (uint)Marshal.SizeOf<Native.MemoryStatus>() };
+        if (!Native.GlobalMemoryStatusEx(ref mem)) return null;
+        // AvailablePageFile is the remaining commit limit visible to this process.
+        return (long)(Math.Min(mem.AvailablePhysical, mem.AvailablePageFile) / (1024UL * 1024));
+    }
+
+    // .NET's ProcessorCount includes a launch-time affinity/quota snapshot. Re-read the current
+    // process mask and the immediate Windows job hard cap when available; never widen the runtime ceiling.
+    internal static int EffectiveProcessors()
+    {
+        int n = Math.Max(1, Environment.ProcessorCount);
+        if (!OperatingSystem.IsWindows()) return n;
+        if (Native.GetProcessAffinityMask(new IntPtr(-1), out var mask, out _) && mask != 0)
+            n = Math.Min(n, System.Numerics.BitOperations.PopCount((ulong)mask));
+        if (Native.QueryInformationJobObject(IntPtr.Zero, 15, out var job, 8, IntPtr.Zero) &&
+            (job.Flags & 1u) != 0 && ((job.Flags & 4u) != 0 || (job.Flags & 16u) != 0) && SystemCapacity() is { } host)
+        {
+            uint rate = (job.Flags & 16u) != 0 ? job.Rate >> 16 : job.Rate;
+            if (rate is > 0 and <= 10000) n = Math.Min(n, Math.Max(1, (int)((long)host * rate / 10000)));
+        }
+        return Math.Max(1, n);
+    }
+
     private static int? SystemCapacity()
     {
         // Windows host capacity, not the current process's affinity / job quota. No administrator rights needed.
@@ -72,6 +98,14 @@ internal sealed class BatchLoadMonitor : IDisposable
 
     private static class Native
     {
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool GetProcessAffinityMask(IntPtr process, out nuint processMask, out nuint systemMask);
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct CpuRate { internal uint Flags, Rate; }
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool QueryInformationJobObject(IntPtr job, int infoClass, out CpuRate rate, uint size, IntPtr returned);
         [DllImport("kernel32.dll")]
         internal static extern uint GetActiveProcessorCount(ushort group);
         [DllImport("kernel32.dll")]

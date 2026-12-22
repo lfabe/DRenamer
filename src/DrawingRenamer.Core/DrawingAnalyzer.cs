@@ -35,6 +35,8 @@ internal readonly record struct DesignationReading(double Confidence, double Sco
 public sealed record RecognitionResult(RecognitionStatus Status, int PageCount, IReadOnlyList<Candidate> Candidates,
     string Diagnostic)
 {
+    internal int FailedPageCount { get; init; } // Timing eligibility only, never changes recognition status.
+    internal bool HadTimingFallback { get; init; }
     public string? SourceHash { get; init; }
     public IReadOnlyDictionary<int, PageAlignment>? PageAlignments { get; init; }
     public IReadOnlyDictionary<int, int>? PageTurns { get; init; }
@@ -57,6 +59,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         var recognitionViews = new Dictionary<int, (PageAlignment Alignment, double Width, double Height)>();
         var pages = 0;
         var failed = 0;
+        bool hadTimingFallback = false;
         var locatedTitle = false;
         string? failure = null;
         var ocr = new PpOcrReader(options.Languages);
@@ -104,6 +107,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
                         {
+                            hadTimingFallback = true;
                             log?.Warning("Recognition", $"Alignment detection failed. Source={path}; Page={number}", ex);
                         }
                     }
@@ -287,6 +291,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or PdfDocumentFormatException)
             {
+                hadTimingFallback = true;
                 log?.Warning("Recognition", $"Sheet number unavailable. Source={path}", ex);
             }
         }
@@ -326,7 +331,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             .ToDictionary(group => group.Key, group => group.First().Turn);
         foreach (var group in layoutTurns.GroupBy(layout => layout.Page).Where(group => group.Select(layout => layout.Turn).Distinct().Count() == 1))
             pageTurns.TryAdd(group.Key, group.First().Turn);
-        return new(status, pages, pairs, diagnostic) { SourceHash = sourceHash, PageAlignments = pageAlignments, PageTurns = pageTurns };
+        return new(status, pages, pairs, diagnostic) { FailedPageCount = failed, HadTimingFallback = hadTimingFallback, SourceHash = sourceHash, PageAlignments = pageAlignments, PageTurns = pageTurns };
     }
 
     private int? ReadSheetNumber(string path, Candidate candidate, IReadOnlyList<LocatedTitle> layouts,

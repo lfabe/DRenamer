@@ -54,6 +54,7 @@ public sealed class RecognitionTests : IDisposable
     [InlineData(4, "4")]
     [InlineData(8, "8")]
     [InlineData(16, "16")]
+    [InlineData(0, "Авто")]
     public async Task OrderedBatchUiPublishesTheSameFreshVectorRowsAsSingleDocumentCommands(int limit, string label)
     {
         var paths = new[] { Pdf(NumberedSheet("ABCD.123456.010", 1)), Pdf(NumberedSheet("ABCD.123456.011", 2)) };
@@ -65,7 +66,7 @@ public sealed class RecognitionTests : IDisposable
         await serial.AnalyzeCommand.ExecuteAsync(null);
         await batch.AnalyzeCommand.ExecuteAsync(null);
         Assert.Contains("CPU, по одному PDF", serial.Message);
-        Assert.Contains($"CPU, по {label} PDF", batch.Message);
+        Assert.Contains(limit == 0 ? "CPU, Авто" : $"CPU, по {label} PDF", batch.Message);
         Assert.Equal(100d, batch.Progress);
         Assert.False(batch.Busy);
         Assert.Equal(paths, batch.Rows.Select(row => row.Source));
@@ -81,13 +82,61 @@ public sealed class RecognitionTests : IDisposable
         Assert.Equal("2", LastBatchField(batchLog, "Processed"));
         Assert.Equal("0", LastBatchField(batchLog, "Preserved"));
         await batch.AnalyzeCommand.ExecuteAsync(null);
-        Assert.Contains($"CPU, по {label} PDF", batch.Message);
+        Assert.Contains(limit == 0 ? "CPU, Авто" : $"CPU, по {label} PDF", batch.Message);
         Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
         Assert.Equal("2", LastBatchField(batchLog, "Preserved"));
         Assert.Equal("NA", LastBatchField(batchLog, "FieldsId")); // Cached confirmations are not fresh OCR.
 
         static (string Designation, string Name, string Sheet, string Status, bool Confirmed, int Pages, string? Hash) Visible(DocumentRow row) =>
             (row.Designation, row.DocumentName, row.SheetNumberText, row.Status, row.Confirmed, row.AnalyzedPageCount, row.SourceHash);
+    }
+
+    [Fact]
+    public async Task AutoScannedBatchMatchesManualAndKeepsSources()
+    {
+        var inputs = new[] { "scan-form1.pdf", "scan-gasket.pdf", "scan-rotated.pdf" }
+            .Select(name => Path.Combine(AppContext.BaseDirectory, name)).ToArray();
+        var original = inputs.Select(RenameService.Hash).ToArray();
+        var aLog = new DiagnosticLog(Path.Combine(folder, "manual"));
+        var bLog = new DiagnosticLog(Path.Combine(folder, "auto"));
+        var a = new MainViewModel(Path.Combine(folder, "manual.json"), aLog) { PdfWorkerLimit = 1, AutoPrepareScans = true };
+        var b = new MainViewModel(Path.Combine(folder, "auto.json"), bLog) { PdfWorkerLimit = 0, AutoPrepareScans = true };
+        foreach (var path in inputs) { a.Rows.Add(new(path)); b.Rows.Add(new(path)); }
+        await a.AnalyzeCommand.ExecuteAsync(null);
+        await b.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Equal("3", LastBatchField(aLog, "Processed"));
+        Assert.Equal("3", LastBatchField(bLog, "Processed"));
+        Assert.Equal("True", LastBatchField(bLog, "Auto"));
+        foreach (var key in new[] { "CorpusId", "FieldsId", "GeometryId" })
+        {
+            var value = LastBatchField(aLog, key);
+            Assert.NotEqual("NA", value);
+            Assert.Equal(value, LastBatchField(bLog, key));
+        }
+        Assert.Equal(original, inputs.Select(RenameService.Hash));
+        Assert.False(b.Busy);
+        Assert.Contains("Авто", b.Message);
+    }
+
+    [Fact]
+    public async Task AutoModeReusesStoredLimitWithoutAnotherTrial()
+    {
+        var settings = Path.Combine(folder, "cached-auto.json");
+        var path = AutoPdfCache.PathFor(settings);
+        var log = new DiagnosticLog(Path.Combine(folder, "cached-auto-logs"));
+        var model = new MainViewModel(settings, log) { PdfWorkerLimit = 0, OcrEnabled = false, AutoWorkerResources=()=>new(8,8) };
+        model.Rows.Add(new(Pdf(NumberedSheet("ABCD.123456.010", 1))));
+        model.Rows.Add(new(Pdf(NumberedSheet("ABCD.123456.011", 2))));
+        var profile = AutoPdfCache.MakeProfile(new(8,8),new(false,"rus"),false,
+            model.Rows.Select(r=>new FileInfo(r.Source).Length).ToArray())!;
+        Assert.True(AutoPdfCache.Save(path, profile, 1));
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Contains("сохранённый режим", model.Message);
+        Assert.Equal("1", LastBatchField(log, "WorkerLimit"));
+        Assert.Equal("2", LastBatchField(log, "Processed"));
+        var lines = File.ReadAllLines(log.FilePath);
+        Assert.Contains(lines, line => line.Contains("CacheHit=True"));
+        Assert.DoesNotContain(lines, line => line.Contains("CacheSaved=") || line.Contains("WindowWorkers="));
     }
 
     private static string LastBatchField(DiagnosticLog log, string name)

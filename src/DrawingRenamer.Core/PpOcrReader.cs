@@ -129,6 +129,20 @@ internal sealed class PpOcrReader(string languages)
         _ => default
     };
 
+    // A cached worker limit applies only to the released session bytes. Inspecting its
+    // identity must never initialize an OCR session, run inference, or alter recognition.
+    internal static bool CacheModelMatches(string language, long length, string digest)
+    {
+        var lazy = language == "eslav" ? EastSlavic : English;
+        return CacheModelMatches(language, length, digest, lazy.IsValueCreated ? lazy.Value.HasBoundedConfidence : null);
+    }
+
+    internal static bool CacheModelMatches(string language, long length, string digest, bool? loadedReleased)
+    {
+        var (size, sha) = ReleasedModel(language);
+        return sha is not null && size == length && sha == digest && loadedReleased is not false;
+    }
+
     internal static bool IsReleasedModel(string language, ReadOnlySpan<byte> bytes)
     {
         var (size, sha256) = ReleasedModel(language);

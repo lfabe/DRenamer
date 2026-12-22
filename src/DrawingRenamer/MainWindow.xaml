@@ -54,10 +54,10 @@
                                 <CheckBox x:Name="StartupUpdatesCheckBox" Content="Проверять обновления при запуске"
                                           IsChecked="{x:Bind ViewModel.CheckUpdatesOnStartup, Mode=TwoWay}"/>
                                 <ComboBox Header="Обработка PDF на CPU" SelectedIndex="{x:Bind ViewModel.PdfWorkerIndex, Mode=TwoWay}"
-                                          ToolTipService.ToolTip="Максимум PDF в работе одновременно. Большие значения требуют больше памяти и не всегда быстрее.">
+                                          ToolTipService.ToolTip="Максимум PDF в работе одновременно. Авто учитывает процессоры, память и скорость обработки, сохраняет найденный режим. При нехватке памяти снижает число новых задач.">
                                     <ComboBoxItem Content="По одному PDF"/><ComboBoxItem Content="По два PDF"/>
                                     <ComboBoxItem Content="По 4 PDF"/><ComboBoxItem Content="По 8 PDF"/>
-                                    <ComboBoxItem Content="По 16 PDF"/>
+                                    <ComboBoxItem Content="По 16 PDF"/><ComboBoxItem Content="Авто"/>
                                 </ComboBox>
                                 <ComboBox Header="Тема" SelectedIndex="{x:Bind ViewModel.ThemeIndex, Mode=TwoWay}">
                                     <ComboBoxItem Content="Системная"/><ComboBoxItem Content="Светлая"/>
