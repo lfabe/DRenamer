@@ -25,7 +25,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'DrawingRenamer-win-x64'
           ./Publish.ps1 -Preview -Output $out
           $dll = Get-Item (Join-Path $out 'DrawingRenamer.dll')
-          if (($dll.VersionInfo.ProductVersion -split '\+') [0] -ne '1.17.0-preview.2') { throw 'Unexpected version' }
+          if (($dll.VersionInfo.ProductVersion -split '\+')[0] -ne '1.17.0-preview.2') { throw 'Unexpected version' }
           if (!(Test-Path (Join-Path $out 'DrawingRenamer.preview'))) { throw 'Missing preview marker' }
           $dest = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'drenamer-release')
           $zip = Join-Path $dest.FullName 'DrawingRenamer-win-x64.zip'
