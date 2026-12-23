@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using Microsoft.UI;
@@ -99,6 +99,12 @@ public sealed partial class MainWindow : Window
         Root.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(QueueCaptureLost), true);
         var version = typeof(MainWindow).Assembly.GetName().Version;
         Title = version is null ? "Drawing Renamer" : $"Drawing Renamer v{version.ToString(3)}";
+        if (AppStorage.IsPreview)
+        {
+            Title += " (предварительная сборка)";
+            UpdatesButton.Visibility = Visibility.Collapsed;
+            StartupUpdatesCheckBox.Visibility = Visibility.Collapsed;
+        }
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "DrawingRenamer.ico"));
         AppWindow.Resize(new(1320, 820));
         ViewModel.PropertyChanged += ViewModelChanged;
@@ -106,6 +112,7 @@ public sealed partial class MainWindow : Window
         ViewModel.Rows.CollectionChanged += QueueRowsChanged;
         var analysisTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         analysisTimer.Tick += (_, _) => UpdateAnalysisClock();
+        UpdateAnalysisClock();
         analysisTimer.Start();
         var scannerTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         scannerTimer.Tick += async (_, _) => await ViewModel.CheckScannerFolderAsync(() => CanChangeDocuments);
@@ -146,11 +153,16 @@ public sealed partial class MainWindow : Window
         if (e.PropertyName == nameof(ViewModel.Recursive)) await RefreshDocumentsAsync();
         if (e.PropertyName == nameof(ViewModel.ScannerCreatedAfter)) UpdateScannerCutoff();
         if (e.PropertyName == nameof(ViewModel.MergeProposals)) RefreshDocumentRows();
-        if (e.PropertyName == nameof(ViewModel.Message)) UpdateAnalysisClock();
+        if (e.PropertyName is nameof(ViewModel.Message) or nameof(ViewModel.PdfWorkerLimit)) UpdateAnalysisClock();
     }
 
-    private void UpdateAnalysisClock() => AnalysisClockText.Text = ViewModel.IsAnalyzing &&
-        ViewModel.Message.StartsWith("Анализ ", StringComparison.Ordinal) ? $" · {ViewModel.AnalysisElapsed}" : "";
+    private void UpdateAnalysisClock()
+    {
+        AnalysisClockText.Text = ViewModel.IsAnalyzing && ViewModel.Message.StartsWith("Анализ ", StringComparison.Ordinal)
+            ? $" · {ViewModel.AnalysisElapsed}" : "";
+        var mode = ViewModel.BatchModeStatus;
+        if (BatchModeText.Text != mode) BatchModeText.Text = mode;
+    }
 
     private void QueueRowsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {

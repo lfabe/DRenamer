@@ -24,10 +24,19 @@ public sealed record Candidate(string Designation, string Name, int Page, int Tu
     internal double NameOcrScore { get; init; }
     internal TitleTemplate? Template { get; init; }
     internal bool DesignationFromOcr { get; init; }
+    internal DesignationReading? OcrDesignationReading { get; init; }
+}
+internal readonly record struct DesignationReading(double Confidence, double Score, bool PreferEnglish)
+{
+    internal static DesignationReading FromOcr(string designation, double confidence, double score) =>
+        new(confidence, score, designation.Any(c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z') &&
+            !designation.Any(c => c is >= '\u0400' and <= '\u052f'));
 }
 public sealed record RecognitionResult(RecognitionStatus Status, int PageCount, IReadOnlyList<Candidate> Candidates,
     string Diagnostic)
 {
+    internal int FailedPageCount { get; init; } // Timing eligibility only, never changes recognition status.
+    internal bool HadTimingFallback { get; init; }
     public string? SourceHash { get; init; }
     public IReadOnlyDictionary<int, PageAlignment>? PageAlignments { get; init; }
     public IReadOnlyDictionary<int, int>? PageTurns { get; init; }
@@ -50,6 +59,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         var recognitionViews = new Dictionary<int, (PageAlignment Alignment, double Width, double Height)>();
         var pages = 0;
         var failed = 0;
+        bool hadTimingFallback = false;
         var locatedTitle = false;
         string? failure = null;
         var ocr = new PpOcrReader(options.Languages);
@@ -97,6 +107,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
                         }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException)
                         {
+                            hadTimingFallback = true;
                             log?.Warning("Recognition", $"Alignment detection failed. Source={path}; Page={number}", ex);
                         }
                     }
@@ -280,6 +291,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or PdfDocumentFormatException)
             {
+                hadTimingFallback = true;
                 log?.Warning("Recognition", $"Sheet number unavailable. Source={path}", ex);
             }
         }
@@ -319,7 +331,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             .ToDictionary(group => group.Key, group => group.First().Turn);
         foreach (var group in layoutTurns.GroupBy(layout => layout.Page).Where(group => group.Select(layout => layout.Turn).Distinct().Count() == 1))
             pageTurns.TryAdd(group.Key, group.First().Turn);
-        return new(status, pages, pairs, diagnostic) { SourceHash = sourceHash, PageAlignments = pageAlignments, PageTurns = pageTurns };
+        return new(status, pages, pairs, diagnostic) { FailedPageCount = failed, HadTimingFallback = hadTimingFallback, SourceHash = sourceHash, PageAlignments = pageAlignments, PageTurns = pageTurns };
     }
 
     private int? ReadSheetNumber(string path, Candidate candidate, IReadOnlyList<LocatedTitle> layouts,
@@ -453,18 +465,16 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         // Rendering just a narrow cell can make PDFium decode a large JPEG at thumbnail resolution.
         var frame = candidate.Regions.TitleBlock.GetValueOrDefault().Rotate(candidate.Turn);
         var stamp = scan is not null ? renderer.Render(path, candidate.Page, frame, 2200, token, scan.Turn, alignment) : null;
-        var confidence = 1d;
-        var designationScore = 0d;
-        var englishFirst = false;
+        var designationReading = candidate.OcrDesignationReading;
         if (designation.Length == 0)
         {
             var result = Read(candidate.Regions.Designation, isDesignation: true);
             designation = NormalizeDesignation(result.Text, ocr: true);
-            confidence = result.Confidence;
-            designationScore = result.Score;
-            englishFirst = designation.Any(c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z') &&
-                !designation.Any(c => c is >= '\u0400' and <= '\u052f');
+            designationReading = DesignationReading.FromOcr(designation, result.Confidence, result.Score);
         }
+        var confidence = designationReading?.Confidence ?? 1d;
+        var designationScore = designationReading?.Score ?? 0d;
+        var englishFirst = designationReading?.PreferEnglish ?? false;
         if (name.Length == 0 && candidate.Regions.Name.IsValid)
         {
             var result = Read(candidate.Regions.Name, preferEnglish: englishFirst);
@@ -485,11 +495,16 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
             }
             if (scan?.NameWithDescenders is { } extended && extended != candidate.Regions.Name)
             {
-                var restored = Read(extended, preferEnglish: englishFirst);
-                if (restored.Confidence >= .75 && RestoresCyrillicR(NormalizeName(result.Text), NormalizeName(restored.Text)))
+                var original = NormalizeName(result.Text);
+                // The expanded crop can only replace a recognized lowercase в or о with р.
+                if (MayRestoreCyrillicR(original))
                 {
-                    result = restored;
-                    candidate = candidate with { Regions = candidate.Regions with { Name = extended } };
+                    var restored = Read(extended, preferEnglish: englishFirst);
+                    if (restored.Confidence >= .75 && RestoresCyrillicR(original, NormalizeName(restored.Text)))
+                    {
+                        result = restored;
+                        candidate = candidate with { Regions = candidate.Regions with { Name = extended } };
+                    }
                 }
             }
             name = NormalizeOcrName(result.Text);
@@ -498,6 +513,7 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         }
         return candidate with { Designation = designation, Name = name, Method = "OCR",
             DesignationFromOcr = candidate.DesignationFromOcr || candidate.Designation.Length == 0,
+            OcrDesignationReading = designationReading,
             OcrConfidence = confidence, OcrScore = designationScore + nameScore, NameOcrScore = nameScore, Verified = false };
 
         bool NeedsNameRetry((string Text, double Confidence, double Score) value) =>
@@ -535,11 +551,20 @@ public sealed class DrawingAnalyzer(DiagnosticLog? log = null)
         }
     }
 
+    internal static bool MayRestoreCyrillicR(string original)
+    {
+        foreach (var character in original)
+            if (CanReplaceWithCyrillicR(character)) return true;
+        return false;
+    }
+
+    private static bool CanReplaceWithCyrillicR(char character) => character is 'в' or 'о';
+
     internal static bool RestoresCyrillicR(string original, string restored)
     {
         if (original.Length != restored.Length || original == restored) return false;
         for (var i = 0; i < original.Length; i++)
-            if (original[i] != restored[i] && !(restored[i] == 'р' && original[i] is 'в' or 'о')) return false;
+            if (original[i] != restored[i] && !(restored[i] == 'р' && CanReplaceWithCyrillicR(original[i]))) return false;
         return true;
     }
 

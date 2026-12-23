@@ -49,6 +49,259 @@ public sealed class RecognitionTests : IDisposable
         Assert.Equal(candidate.Name, manual.Name, ignoreCase: true);
     }
 
+    [Theory]
+    [InlineData(2, "два")]
+    [InlineData(4, "4")]
+    [InlineData(8, "8")]
+    [InlineData(16, "16")]
+    [InlineData(0, "Авто")]
+    public async Task OrderedBatchUiPublishesTheSameFreshVectorRowsAsSingleDocumentCommands(int limit, string label)
+    {
+        var paths = new[] { Pdf(NumberedSheet("ABCD.123456.010", 1)), Pdf(NumberedSheet("ABCD.123456.011", 2)) };
+        var serialLog = new DiagnosticLog(Path.Combine(folder, "logs"));
+        var batchLog = new DiagnosticLog(Path.Combine(folder, "logs"));
+        var serial = new MainViewModel(Path.Combine(folder, "serial.json"), serialLog) { OcrEnabled = false, ParallelPdfAnalysis = false };
+        var batch = new MainViewModel(Path.Combine(folder, "batch.json"), batchLog) { OcrEnabled = false, PdfWorkerLimit = limit };
+        foreach (var path in paths) { serial.Rows.Add(new(path)); batch.Rows.Add(new(path)); }
+        await serial.AnalyzeCommand.ExecuteAsync(null);
+        await batch.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Contains("CPU, по одному PDF", serial.Message);
+        Assert.Contains(limit == 0 ? "CPU, Авто" : $"CPU, по {label} PDF", batch.Message);
+        Assert.Equal(100d, batch.Progress);
+        Assert.False(batch.Busy);
+        Assert.Equal(paths, batch.Rows.Select(row => row.Source));
+        Assert.Equal(new[] { "ABCD.123456.010", "ABCD.123456.011" }, batch.Rows.Select(row => row.Designation));
+        Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
+        foreach (var key in new[] { "KeyId", "CorpusId", "FieldsId", "GeometryId" })
+        {
+            var value = LastBatchField(serialLog, key);
+            Assert.NotEqual("NA", value);
+            Assert.NotEmpty(value);
+            Assert.Equal(value, LastBatchField(batchLog, key));
+        }
+        Assert.Equal("2", LastBatchField(batchLog, "Processed"));
+        Assert.Equal("0", LastBatchField(batchLog, "Preserved"));
+        await batch.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Contains(limit == 0 ? "CPU, Авто" : $"CPU, по {label} PDF", batch.Message);
+        Assert.Equal(serial.Rows.Select(Visible), batch.Rows.Select(Visible));
+        Assert.Equal("2", LastBatchField(batchLog, "Preserved"));
+        Assert.Equal("NA", LastBatchField(batchLog, "FieldsId")); // Cached confirmations are not fresh OCR.
+
+        static (string Designation, string Name, string Sheet, string Status, bool Confirmed, int Pages, string? Hash) Visible(DocumentRow row) =>
+            (row.Designation, row.DocumentName, row.SheetNumberText, row.Status, row.Confirmed, row.AnalyzedPageCount, row.SourceHash);
+    }
+
+    [Fact]
+    public async Task AutoScannedBatchMatchesManualAndKeepsSources()
+    {
+        var inputs = new[] { "scan-form1.pdf", "scan-gasket.pdf", "scan-rotated.pdf" }
+            .Select(name => Path.Combine(AppContext.BaseDirectory, name)).ToArray();
+        var original = inputs.Select(RenameService.Hash).ToArray();
+        var aLog = new DiagnosticLog(Path.Combine(folder, "manual"));
+        var bLog = new DiagnosticLog(Path.Combine(folder, "auto"));
+        var a = new MainViewModel(Path.Combine(folder, "manual.json"), aLog) { PdfWorkerLimit = 1, AutoPrepareScans = true };
+        var b = new MainViewModel(Path.Combine(folder, "auto.json"), bLog) { PdfWorkerLimit = 0, AutoPrepareScans = true };
+        foreach (var path in inputs) { a.Rows.Add(new(path)); b.Rows.Add(new(path)); }
+        await a.AnalyzeCommand.ExecuteAsync(null);
+        await b.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Equal("3", LastBatchField(aLog, "Processed"));
+        Assert.Equal("3", LastBatchField(bLog, "Processed"));
+        Assert.Equal("True", LastBatchField(bLog, "Auto"));
+        foreach (var key in new[] { "CorpusId", "FieldsId", "GeometryId" })
+        {
+            var value = LastBatchField(aLog, key);
+            Assert.NotEqual("NA", value);
+            Assert.Equal(value, LastBatchField(bLog, key));
+        }
+        Assert.Equal(original, inputs.Select(RenameService.Hash));
+        Assert.False(b.Busy);
+        Assert.Contains("Авто", b.Message);
+    }
+
+    [Fact]
+    public async Task AutoModeReusesStoredLimitWithoutAnotherTrial()
+    {
+        var settings = Path.Combine(folder, "cached-auto.json");
+        var path = AutoPdfCache.PathFor(settings);
+        var log = new DiagnosticLog(Path.Combine(folder, "cached-auto-logs"));
+        var model = new MainViewModel(settings, log) { PdfWorkerLimit = 0, OcrEnabled = false, AutoWorkerResources=()=>new(8,8) };
+        model.Rows.Add(new(Pdf(NumberedSheet("ABCD.123456.010", 1))));
+        model.Rows.Add(new(Pdf(NumberedSheet("ABCD.123456.011", 2))));
+        var profile = AutoPdfCache.MakeProfile(new(8,8),new(false,"rus"),false,
+            model.Rows.Select(r=>new FileInfo(r.Source).Length).ToArray())!;
+        Assert.True(AutoPdfCache.Save(path, profile, new(1,AutoPdfDecision.Preferred)));
+        await model.AnalyzeCommand.ExecuteAsync(null);
+        Assert.Contains("сохранённый режим", model.Message);
+        Assert.Equal("1", LastBatchField(log, "WorkerLimit"));
+        Assert.Equal("2", LastBatchField(log, "Processed"));
+        var lines = File.ReadAllLines(log.FilePath);
+        Assert.Contains(lines, line => line.Contains("CacheHit=True"));
+        Assert.DoesNotContain(lines, line => line.Contains("CacheSaved=") || line.Contains("WindowWorkers="));
+    }
+
+    private static string LastBatchField(DiagnosticLog log, string name)
+    {
+        var line = File.ReadLines(log.FilePath).Last(line => line.Contains("\"BatchLoad\""));
+        using var entry = System.Text.Json.JsonDocument.Parse(line);
+        var fields = entry.RootElement.GetProperty("Message").GetString()!.Split("; ");
+        return Assert.Single(fields, s => s.StartsWith(name + "=", StringComparison.Ordinal))[(name.Length + 1)..];
+    }
+
+    [Theory]
+    [InlineData(4, false)]
+    [InlineData(8, false)]
+    [InlineData(16, false)]
+    [InlineData(16, true)]
+    public async Task HighWorkerCommandsReportActualOverlapAndBoundReadsUntilOrderedPublication(int limit, bool cancel)
+    {
+        var log = new DiagnosticLog(Path.Combine(folder, "logs"));
+        var timeout = TimeSpan.FromSeconds(45);
+        var firstWave = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        var starts = 0;
+        var model = new MainViewModel(Path.Combine(folder, "batch-limit.json"), log)
+        {
+            PdfWorkerLimit = limit, OcrEnabled = false, AutoPrepareScans = limit == 16,
+            ReadForBatch = (path, _, stop) =>
+            {
+                if (Interlocked.Increment(ref starts) == limit) firstWave.TrySetResult();
+                if (!release.Wait(timeout, stop)) throw new TimeoutException();
+                return new RecognitionResult(RecognitionStatus.Missing, 1, [], "test read")
+                    { SourceHash = RenameService.Hash(path) };
+            }
+        };
+        var inputs = Enumerable.Range(0, limit + 2).Select(i => Pdf(NumberedSheet($"ABCD.123456.{i:000}", 1))).ToArray();
+        foreach (var path in inputs) model.Rows.Add(new(path));
+        var run = model.AnalyzeCommand.ExecuteAsync(null);
+        try
+        {
+            await firstWave.Task.WaitAsync(timeout);
+            Assert.Equal(limit, Volatile.Read(ref starts));
+            Assert.Contains($"В работе: {limit}/{limit}", model.BatchModeStatus);
+            Assert.Equal(0d, model.Progress);
+            if (cancel) model.CancelCommand.Execute(null);
+        }
+        finally { release.Set(); }
+        await run.WaitAsync(timeout);
+        Assert.False(model.Busy);
+        Assert.Contains($"Прошлый пик: {limit}/{limit}", model.BatchModeStatus);
+        Assert.Equal(cancel ? limit : inputs.Length, starts);
+        Assert.Equal(cancel ? 0d : 100d, model.Progress);
+        Assert.Equal(inputs, model.Rows.Select(row => row.Source));
+        Assert.All(model.Rows, row => Assert.Equal(cancel ? null : RenameService.Hash(row.Source), row.SourceHash));
+        var loadLine = Assert.Single(File.ReadLines(log.FilePath), line => line.Contains("\"BatchLoad\""));
+        Assert.Contains($"WorkerLimit={limit}; PeakWorkers={limit};", loadLine);
+        Assert.Contains(cancel ? "Outcome=Cancelled" : "Outcome=Completed", loadLine);
+        Assert.Equal(cancel ? "0" : inputs.Length.ToString(), LastBatchField(log, "Processed"));
+        Assert.Equal("0", LastBatchField(log, "Preserved"));
+        Assert.Equal((limit == 16).ToString(), LastBatchField(log, "AutoPrepare"));
+        if (cancel) Assert.Equal("NA", LastBatchField(log, "FieldsId"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TwoPdfCommandOverlapsPreviouslyExaminedRowsWithPreparationAndRetainsConfirmedRows(bool cancel)
+    {
+        var held = Pdf(NumberedSheet("ABCD.123456.010", 1));
+        var paths = new[] { Pdf(ReducedDrawing(297, 420, false)), Pdf(ReducedDrawing(420, 297, false)) };
+        var analyzer = new DrawingAnalyzer();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        var count = 0;
+        var model = new MainViewModel(Path.Combine(folder, "batch-live.json"))
+        {
+            AutoPrepareScans = true, OcrEnabled = false, ParallelPdfAnalysis = true,
+            ReadForBatch = (path, options, token) =>
+            {
+                Assert.Contains(path, paths); // Unchanged confirmed row with cached alignments is skipped.
+                if (Interlocked.Increment(ref count) == 2) entered.TrySetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(15), token)) throw new TimeoutException();
+                return analyzer.Analyze(path, options, token);
+            }
+        };
+        var retained = new DocumentRow(held) { Designation = "MANUAL.001", DocumentName = "Ручной ввод" };
+        retained.Confirm(RenameService.Hash(held));
+        retained.SetAvailableAlignments(new Dictionary<int, PageAlignment>());
+        model.Rows.Add(retained);
+        var hashes = paths.Select(RenameService.Hash).ToArray();
+        foreach (var path in paths)
+        {
+            var row = new DocumentRow(path);
+            row.Apply(analyzer.Analyze(path, new(OcrEnabled: false), default));
+            row.Confirmed = false;
+            row.DocumentName = "На проверку";
+            model.Rows.Add(row);
+        }
+        var run = model.AnalyzeCommand.ExecuteAsync(null);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.Contains("В работе: 2/2", model.BatchModeStatus);
+            Assert.True(model.Busy);
+            if (cancel) model.CancelCommand.Execute(null);
+        }
+        finally { release.Set(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(model.Busy);
+        Assert.Contains("Ожидание", model.BatchModeStatus);
+        Assert.Equal(("MANUAL.001", "Ручной ввод", true), (retained.Designation, retained.DocumentName, retained.Confirmed));
+        Assert.Equal(hashes, paths.Select(RenameService.Hash));
+        Assert.All(model.Rows.Skip(1), row =>
+        {
+            if (cancel) Assert.Equal("На проверку", row.DocumentName);
+            else { Assert.Equal("А3", Assert.Single(row.PendingPageCrops).Value.Format); Assert.False(row.Confirmed); }
+        });
+        if (!cancel) Assert.Contains("пик: 2", model.Message);
+    }
+
+    [Fact]
+    public async Task ChangedConfirmedDocumentDropsOldFieldsAndPreparedCropsBeforeUiCommit()
+    {
+        var first = Pdf(ReducedDrawing(297, 420, false));
+        var second = Pdf(ReducedDrawing(420, 297, false));
+        var analyzer = new DrawingAnalyzer();
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim(false);
+        var model = new MainViewModel(Path.Combine(folder, "batch-stale.json"))
+        {
+            AutoPrepareScans = true, OcrEnabled = false, ParallelPdfAnalysis = true,
+            ReadForBatch = (path, options, token) =>
+            {
+                if (path == first)
+                {
+                    firstEntered.TrySetResult();
+                    if (!release.Wait(TimeSpan.FromSeconds(15), token)) throw new TimeoutException();
+                }
+                var result = analyzer.Analyze(path, options, token);
+                if (path == second) read.TrySetResult();
+                return result;
+            }
+        };
+        var manual = new DocumentRow(second) { Designation = "MANUAL.002", DocumentName = "Ручной ввод" };
+        manual.Confirm(RenameService.Hash(second)); // No cached layout: still examined, with confirmation protection.
+        model.Rows.Add(new(first));
+        model.Rows.Add(manual);
+        var run = model.AnalyzeCommand.ExecuteAsync(null);
+        try
+        {
+            await Task.WhenAll(read.Task, firstEntered.Task).WaitAsync(TimeSpan.FromSeconds(15));
+            // First read is blocked. Wait for the second's read + crop preflight to exit and queue for ordered publication.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (!model.BatchModeStatus.Contains("В работе: 1/2")) await Task.Delay(10, timeout.Token);
+            File.WriteAllText(second, "changed before publication");
+        }
+        finally { release.Set(); }
+        await run.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(manual.Confirmed);
+        Assert.Empty(manual.Designation);
+        Assert.Empty(manual.DocumentName);
+        Assert.Null(manual.SourceHash);
+        Assert.Empty(manual.PendingPageCrops);
+        Assert.Contains("изменился", manual.Diagnostic);
+    }
+
     [Fact]
     public async Task ScannerWaitsForTheWriterAndRequiresOperatorConfirmation()
     {

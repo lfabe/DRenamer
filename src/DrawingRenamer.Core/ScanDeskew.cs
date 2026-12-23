@@ -83,33 +83,39 @@ internal static class ScanDeskew
             var slope = step * SlopeStep * (vertical ? -1 : 1);
             for (var i = 0; i < Samples; i++)
                 offsets[i] = (int)Math.Round(slope * (positions[i] - length / 2d));
-            var first = BestRule(start, end);
-            var last = BestRule(depth - end, depth - start);
+            var first = BestRule(ink, offsets, depth, start, end);
+            var last = BestRule(ink, offsets, depth, depth - end, depth - start);
             votes[step + MaxStep] = ((first > 0 ? 1 : 0) + (last > 0 ? 1 : 0), first + last);
         }
         return votes;
 
         int Light(int p) => raster.Pixels[p] + raster.Pixels[p + 1] + raster.Pixels[p + 2];
+    }
 
-        int BestRule(int from, int to)
+    internal static int BestRule(ReadOnlySpan<byte> ink, ReadOnlySpan<int> offsets, int depth, int from, int to)
+    {
+        const int requiredHits = Samples * 2 / 3;
+        var best = 0;
+        for (var y = from; y <= to; y++)
         {
-            var best = 0;
-            for (var y = from; y <= to; y++)
+            var hits = 0;
+            var misses = 0;
+            var strength = 0;
+            for (var i = 0; i < Samples; i++)
             {
-                var hits = 0;
-                var strength = 0;
-                for (var i = 0; i < Samples; i++)
+                var sample = y + offsets[i];
+                var value = (uint)sample < (uint)depth ? ink[sample * Samples + i] : 0;
+                if (value == 0)
                 {
-                    var sample = y + offsets[i];
-                    if ((uint)sample >= (uint)depth) continue;
-                    var value = ink[sample * Samples + i];
-                    if (value == 0) continue;
-                    hits++;
-                    strength += value;
+                    // There are now too few untested points for this row to qualify.
+                    if (++misses > Samples - requiredHits) break;
+                    continue;
                 }
-                if (hits >= Samples * 2 / 3) best = Math.Max(best, 4 * hits + strength);
+                hits++;
+                strength += value;
             }
-            return best;
+            if (hits >= requiredHits) best = Math.Max(best, 4 * hits + strength);
         }
+        return best;
     }
 }

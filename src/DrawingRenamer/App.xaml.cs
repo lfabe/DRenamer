@@ -5,8 +5,7 @@ namespace DrawingRenamer;
 public partial class App : Application
 {
     private Window? window;
-    internal static DiagnosticLog Log { get; } = new(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DrawingRenamer", "Logs"));
+    internal static DiagnosticLog Log { get; } = new(Path.Combine(AppStorage.DataFolder, "Logs"));
 
     public App()
     {

@@ -15,6 +15,7 @@ public sealed partial class MainWindow
 
     private void StartUpdates()
     {
+        if (AppStorage.IsPreview) return;
         if (Environment.GetCommandLineArgs() is [_, "--updated", var value] &&
             Guid.TryParseExact(value, "N", out var id) &&
             File.Exists(Path.Combine(StagePath(id), "backup", "release-files.txt")))
@@ -27,6 +28,7 @@ public sealed partial class MainWindow
 
     private async Task CheckUpdatesAsync(bool automatic)
     {
+        if (AppStorage.IsPreview) return;
         checkingUpdates = true;
         UpdatesButton.Content = "Проверка обновлений…";
         UpdateCommands();
@@ -58,7 +60,7 @@ public sealed partial class MainWindow
 
     private async void UpdatesClicked(object sender, RoutedEventArgs e)
     {
-        if (!CanChangeDocuments || printWindow is not null || checkingUpdates || cropSearch is not null) return;
+        if (AppStorage.IsPreview || !CanChangeDocuments || printWindow is not null || checkingUpdates || cropSearch is not null) return;
         if (availableUpdate is not { } release)
         {
             await CheckUpdatesAsync(automatic: false);
