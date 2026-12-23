@@ -1,9 +1,27 @@
 param(
     [string]$VcRedistDirectory,
-    [string]$Output = "$PSScriptRoot/artifacts/DrawingRenamer-win-x64"
+    [string]$Output = "$PSScriptRoot/artifacts/DrawingRenamer-win-x64",
+    [switch]$Preview
 )
 
 $ErrorActionPreference = 'Stop'
+
+# The app's profile depends on its marker, not its SemVer label. Fail before publishing anything.
+[xml]$project = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'src/DrawingRenamer/DrawingRenamer.csproj')
+$versionNode = $project.SelectSingleNode('/Project/PropertyGroup/Version')
+if ($null -ne $versionNode -and $versionNode.InnerText.Contains('-') -and -not $Preview) {
+    throw 'Версия предварительная. Запустите Publish.ps1 с параметром -Preview и укажите новую пустую папку через -Output.'
+}
+
+# Never import another installation's settings mode or unlisted user files into a preview.
+# Stable publication remains opt-in-free, but refuses to repack a marked preview directory.
+$marker = Join-Path $Output 'DrawingRenamer.preview'
+if ($Preview -and (Test-Path -LiteralPath $Output) -and (Get-ChildItem -LiteralPath $Output -Force | Select-Object -First 1)) {
+    throw 'Для Preview укажите новую пустую папку через -Output.'
+}
+if (-not $Preview -and (Test-Path -LiteralPath $marker)) {
+    throw 'Выходная папка принадлежит Preview. Для обычной сборки выберите новую пустую папку.'
+}
 
 if (-not $VcRedistDirectory) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -41,6 +59,7 @@ Copy-Item -LiteralPath "$PSScriptRoot/LICENSE" -Destination $Output -Force
 $docs = New-Item -ItemType Directory -Path (Join-Path $Output 'docs') -Force
 Copy-Item -LiteralPath "$PSScriptRoot/docs/screenshot.jpg" -Destination $docs.FullName -Force
 Copy-Item -LiteralPath "$PSScriptRoot/docs/readme" -Destination $docs.FullName -Recurse -Force
+Copy-Item -LiteralPath "$PSScriptRoot/docs/auto-pdf-workers.md" -Destination $docs.FullName -Force
 Copy-Item -LiteralPath "$PSScriptRoot/docs/template-example.json" -Destination $docs.FullName -Force
 $licenseDocs = New-Item -ItemType Directory -Path (Join-Path $docs.FullName 'licenses') -Force
 Copy-Item -LiteralPath "$PSScriptRoot/docs/licenses/README.md" -Destination $licenseDocs.FullName -Force
@@ -56,6 +75,10 @@ foreach ($file in $required) {
     }
 }
 
+if ($Preview) {
+    $version = (Get-Item -LiteralPath (Join-Path $Output 'DrawingRenamer.dll')).VersionInfo.ProductVersion
+    "Drawing Renamer preview: $version" | Set-Content -LiteralPath $marker -Encoding utf8NoBOM
+}
 $root = (Resolve-Path -LiteralPath $Output).Path
 $files = Get-ChildItem -LiteralPath $root -File -Recurse | ForEach-Object {
     [IO.Path]::GetRelativePath($root, $_.FullName)

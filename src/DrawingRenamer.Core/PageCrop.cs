@@ -76,7 +76,7 @@ internal static class DrawingFrameCrop
         var inkW = w / 3;
         var inkH = h / 3;
         var inkStride = inkW + 1;
-        var ink = new int[inkStride * (inkH + 1)];
+        var ink = checkContent ? new int[inkStride * (inkH + 1)] : [];
         for (var y = 1; checkContent && y <= inkH; y++)
         {
             token.ThrowIfCancellationRequested();
