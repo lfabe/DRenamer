@@ -223,7 +223,7 @@ public sealed partial class MainViewModel : ObservableObject
     private CancellationTokenSource? cancellation;
     internal Func<AutoPdfResources> AutoWorkerResources { private get; init; } = AutoPdfPolicy.CurrentResources;
     internal TimeProvider WorkerClock { private get; init; } = TimeProvider.System;
-    internal Func<string, AutoPdfProfile, int, bool> StoreAutoLimit { private get; init; } = AutoPdfCache.Save;
+    internal Func<string, AutoPdfProfile, AutoPdfDecision, bool> StoreAutoLimit { private get; init; } = AutoPdfCache.Save;
     private string separator = "_";
     public RenameService Renamer { get; internal init; }
     public ObservableCollection<DocumentRow> Rows { get; } = [];
@@ -758,6 +758,7 @@ public sealed partial class MainViewModel : ObservableObject
         var automatic = limit == AutoPdfPolicy.Auto;
         batchAutomatic = automatic;
         batchAutoCached = false;
+        batchAutoDecision = null;
         var mode = automatic ? "CPU, Авто" : $"CPU, по {WorkerCountText(limit)} PDF";
         batchWorkerLimit = automatic ? 0 : limit;
         var maximumLimit = batchWorkerLimit;
@@ -802,7 +803,7 @@ public sealed partial class MainViewModel : ObservableObject
                 if (automatic)
                 {
                     var initial = AutoWorkerResources();
-                    int? cached = null;
+                    AutoPdfDecision? cached = null;
                     cachePath = AutoPdfCache.PathFor(settingsPath);
                     if (cacheEligible)
                     {
@@ -816,8 +817,10 @@ public sealed partial class MainViewModel : ObservableObject
                     }
                     auto = new AutoPdfPolicy(AutoWorkerResources, initial, cached);
                     batchAutoCached = auto.IsCached;
-                    log?.Info("AutoWorkers", $"CacheHit={batchAutoCached}; ProfileResourceCap={initial.Cap}; EffectiveProcessors={initial.Processors}; QueueBand={AutoPdfCache.QueueBand(jobs.Length)}; SavedWorkers={cached}");
-                    if (batchAutoCached) mode = "CPU, Авто (сохранённый режим)";
+                    batchAutoDecision = auto.IsCached ? cached : null;
+                    log?.Info("AutoWorkers", $"CacheHit={batchAutoCached}; ProfileResourceCap={initial.Cap}; EffectiveProcessors={initial.Processors}; QueueBand={AutoPdfCache.QueueBand(jobs.Length)}; SavedWorkers={batchAutoDecision?.Workers}; CacheDecision={batchAutoDecision?.Kind ?? "None"}");
+                    if (batchAutoCached) mode = batchAutoDecision!.Kind == AutoPdfDecision.Fallback
+                        ? "CPU, Авто (сохранённый безопасный лимит)" : "CPU, Авто (сохранённый режим)";
                 }
                 await OrderedDocumentAnalysis.RunBatchAsync(jobs.Length,
                     (index, stop) => Task.Run(() => ReadBatchJob(jobs[index], analysisOptions, prepareScans, stop), stop),
@@ -873,7 +876,7 @@ public sealed partial class MainViewModel : ObservableObject
                         operation.Token.ThrowIfCancellationRequested();
                         if (ReferenceEquals(cancellation, operation)) cancellation = null;
                     }
-                    if (cacheEligible && processed == jobs.Length && auto?.LearnedLimit is { } learned &&
+                    if (cacheEligible && processed == jobs.Length && auto?.DecisionToSave is { } chosen &&
                         profile is not null && cachePath is not null)
                     {
                         var saved = await Task.Run(() =>
@@ -883,12 +886,16 @@ public sealed partial class MainViewModel : ObservableObject
                             var finalSizes = AutoPdfCache.ReadSizes(jobs.Select(j => j.Path), default);
                             if (!sizes.SequenceEqual(finalSizes) || AutoPdfCache.MakeProfile(now, analysisOptions,
                                 prepareScans, finalSizes) != profile) return false;
-                            return StoreAutoLimit(cachePath, profile, learned);
+                            return StoreAutoLimit(cachePath, profile, chosen);
                         });
-                        log?.Info("AutoWorkers", $"CacheSaved={saved}; LearnedWorkers={learned}; Reason={auto.Reason}");
+                        batchAutoDecision = chosen;
+                        var field = chosen.Kind == AutoPdfDecision.Fallback ? "FallbackWorkers" : "LearnedWorkers";
+                        log?.Info("AutoWorkers", $"CacheSaved={saved}; {field}={chosen.Workers}; CacheDecision={chosen.Kind}; Reason={auto.Reason}");
+                        if (chosen.Kind == AutoPdfDecision.Fallback) mode += saved
+                            ? " (сравнения разошлись, безопасный лимит сохранён)" : " (сравнения разошлись, безопасный лимит не сохранён)";
                     }
                     batchWorkerLimit = auto!.LimitNow();
-                    log?.Info("AutoWorkers", $"FinalLimit={batchWorkerLimit}; PeakLimit={maximumLimit}; PeakActive={peakBatchWorkers}; CacheHit={batchAutoCached}; Reason={auto.Reason}");
+                    log?.Info("AutoWorkers", $"FinalLimit={batchWorkerLimit}; PeakLimit={maximumLimit}; PeakActive={peakBatchWorkers}; CacheHit={batchAutoCached}; CacheDecision={batchAutoDecision?.Kind ?? "None"}; Reason={auto.Reason}");
                     mode += $" · итоговый лимит: {batchWorkerLimit}";
                 }
                 var detail = MergeProposals.Count == 0 ? $"Сохранено подтверждённых: {preserved}"
@@ -974,6 +981,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private int batchWorkerLimit, activeBatchWorkers, peakBatchWorkers;
     private bool batchAutomatic, batchAutoCached;
+    private AutoPdfDecision? batchAutoDecision;
 
     private static string WorkerCountText(int count) => count switch { 1 => "одному", 2 => "два", _ => count.ToString() };
 
@@ -981,7 +989,7 @@ public sealed partial class MainViewModel : ObservableObject
     // not queued tasks, retained rows, or completed results awaiting an earlier row's publication.
     internal string BatchModeStatus => IsAnalyzing
         ? batchAutomatic
-            ? $"CPU · Авто{(batchAutoCached ? " (из кэша)" : "")} · В работе: {Volatile.Read(ref activeBatchWorkers)} · Лимит: {batchWorkerLimit}"
+            ? $"CPU · Авто{(batchAutoCached ? (batchAutoDecision?.Kind == AutoPdfDecision.Fallback ? " (безопасный лимит из кэша)" : " (из кэша)") : "")} · В работе: {Volatile.Read(ref activeBatchWorkers)} · Лимит: {batchWorkerLimit}"
             : $"CPU · По {WorkerCountText(batchWorkerLimit)} PDF · В работе: {Volatile.Read(ref activeBatchWorkers)}/{batchWorkerLimit}"
         : (PdfWorkerLimit == AutoPdfPolicy.Auto ? "CPU · Авто · Ожидание" : $"CPU · По {WorkerCountText(PdfWorkerLimit)} PDF · Ожидание") +
             (batchWorkerLimit == 0 ? "" : batchAutomatic ? $" · Последний лимит: {batchWorkerLimit}; пик: {Volatile.Read(ref peakBatchWorkers)}"

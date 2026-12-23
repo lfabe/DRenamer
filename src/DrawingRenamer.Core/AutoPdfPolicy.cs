@@ -1,5 +1,13 @@
 namespace DrawingRenamer;
 
+// Only MeasuredPreferred is a repeatable speed result. A fallback is explicitly NOT one.
+internal sealed record AutoPdfDecision(int Workers, string Kind)
+{
+    internal const string Preferred = "MeasuredPreferred", Fallback = "ConservativeFallback";
+    internal bool IsValidFor(int cap) => OrderedDocumentAnalysis.WorkerLimits.Contains(Workers) &&
+        (Kind == Preferred ? Workers <= cap : Kind == Fallback && Workers <= cap / 2);
+}
+
 internal readonly record struct AutoPdfResources(int Processors, int Cap);
 internal readonly record struct AutoPdfWork(int Pages, long Bytes);
 internal readonly record struct AutoPdfWindow(int Documents, int Pages, double LogSizeSum)
@@ -17,24 +25,26 @@ internal sealed class AutoPdfPolicy
     private readonly AutoPdfResources initial;
     private readonly (double Rate, AutoPdfWindow Work)[] trials = new (double, AutoPdfWindow)[4];
     private int target, accepted, phase = -1;
-    private bool stopped, invalidated, compared, prepared;
+    private bool stopped, invalidated, prepared;
+    private AutoPdfDecision? decision;
 
-    internal AutoPdfPolicy(Func<AutoPdfResources> resources, AutoPdfResources initial, int? saved = null)
+    internal AutoPdfPolicy(Func<AutoPdfResources> resources, AutoPdfResources initial, AutoPdfDecision? saved = null)
     {
         this.resources = resources;
         this.initial = initial;
         var now = resources();
-        var validSaved = saved is int k && OrderedDocumentAnalysis.WorkerLimits.Contains(k) && k <= initial.Cap && now == initial;
+        var validSaved = saved is not null && saved.IsValidFor(initial.Cap) && now == initial;
         IsCached = validSaved;
-        target = accepted = validSaved ? saved!.Value : StartLimit(now);
+        target = accepted = validSaved ? saved!.Workers : StartLimit(now);
         stopped = validSaved || now.Cap == 1;
-        if (stopped) Reason = validSaved ? "saved profile" : "resource ceiling at 1";
+        if (stopped) Reason = validSaved ? "saved " + saved!.Kind : "resource ceiling at 1";
         if (now != initial) Invalidate("resource profile changed before admission");
     }
 
     // Deterministic policy entry point for tests of admission and ordering.
     internal AutoPdfPolicy(Func<int> resourceCap, int? saved = null) : this(
-        () => new AutoPdfResources(16, resourceCap()), new AutoPdfResources(16, resourceCap()), saved) { }
+        () => new AutoPdfResources(16, resourceCap()), new AutoPdfResources(16, resourceCap()),
+        saved is int n ? new AutoPdfDecision(n, AutoPdfDecision.Preferred) : null) { }
 
     internal static AutoPdfResources CurrentResources()
     {
@@ -52,10 +62,11 @@ internal sealed class AutoPdfPolicy
     internal bool IsCached { get; }
     internal bool IsExploring => !stopped;
     internal string Reason { get; private set; } = "not calibrated";
-    internal int? LearnedLimit
+    internal AutoPdfDecision? DecisionToSave
     {
-        get { _ = LimitNow(); return stopped && compared && !invalidated && !IsCached ? accepted : null; }
+        get { _ = LimitNow(); return stopped && !invalidated && !IsCached ? decision : null; }
     }
+    internal int? LearnedLimit => DecisionToSave is { Kind: AutoPdfDecision.Preferred } d ? d.Workers : null;
 
     internal static int ResourceCap(int processorCount, long? headroomMiB)
     {
@@ -128,14 +139,18 @@ internal sealed class AutoPdfPolicy
         { Invalidate("noncomparable windows"); return; }
         bool upForward = b.Rate >= 1.10 * a.Rate;
         bool upReverse = b2.Rate >= 1.10 * a2.Rate;
-        if (upForward != upReverse) { Invalidate("opposite-order trials disagree"); return; }
-        compared = true;
+        if (upForward != upReverse)
+        {
+            // Complete comparable evidence, but NOT a preferred speed. Never persist the unconfirmed high arm.
+            stopped = true; target = accepted; decision = new(accepted, AutoPdfDecision.Fallback);
+            Reason = "opposite-order trials disagree; retain safe tier"; return;
+        }
         if (!upForward)
-        { stopped = true; target = accepted; Reason = "confirmed plateau"; return; }
+        { stopped = true; target = accepted; decision = new(accepted, AutoPdfDecision.Preferred); Reason = "confirmed plateau"; return; }
         accepted = target = upper;
         int next = upper * 2;
         if (next > initial.Cap || remaining < 4 * WindowSize(next))
-        { stopped = true; Reason = next > initial.Cap ? "confirmed resource ceiling" : "confirmed tier for this queue size"; return; }
+        { stopped = true; decision = new(accepted, AutoPdfDecision.Preferred); Reason = next > initial.Cap ? "confirmed resource ceiling" : "confirmed tier for this queue size"; return; }
         phase = 0; Reason = "ABBA probe";
     }
 }

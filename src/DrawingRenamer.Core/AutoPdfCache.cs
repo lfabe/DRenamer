@@ -10,11 +10,12 @@ internal sealed record AutoPdfProfile([property: JsonRequired] int Processors, [
     [property: JsonRequired] bool Ocr, [property: JsonRequired] string Languages, [property: JsonRequired] bool AutoPrepare,
     [property: JsonRequired] string TemplateId, [property: JsonRequired] int QueueBand,
     [property: JsonRequired] int SizeClass, [property: JsonRequired] string RuntimeId);
-internal sealed record AutoPdfCacheEntry([property: JsonRequired] AutoPdfProfile Profile, [property: JsonRequired] int Workers);
+internal sealed record AutoPdfCacheEntry([property: JsonRequired] AutoPdfProfile Profile, [property: JsonRequired] int Workers,
+    [property: JsonRequired] string Kind);
 
 internal static class AutoPdfCache
 {
-    internal const int Version = 2;
+    internal const int Version = 3;
     private const int MaxBytes = 16 * 1024, MaxEntries = 16;
     private sealed record Store([property: JsonRequired] int Version, [property: JsonRequired] AutoPdfCacheEntry[] Entries);
     internal static string PathFor(string settingsPath) =>
@@ -39,7 +40,7 @@ internal static class AutoPdfCache
             bucket(sorted[sorted.Length/2])*4 + bucket(sorted[3*sorted.Length/4]);
         var templates = opts.Templates is null ? "builtin" :
             Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(opts.Templates)));
-        var key = new StringBuilder().Append(typeof(AutoPdfCache).Assembly.ManifestModule.ModuleVersionId).Append('|')
+        var key = new StringBuilder().Append("AutoPdf/").Append(Version).Append('|').Append(typeof(AutoPdfCache).Assembly.ManifestModule.ModuleVersionId).Append('|')
             .Append(System.Reflection.Assembly.GetEntryAssembly()?.ManifestModule.ModuleVersionId).Append('|')
             .Append(typeof(Microsoft.ML.OnnxRuntime.InferenceSession).Assembly.ManifestModule.ModuleVersionId).Append('|')
             .Append(Environment.Version).Append('|').Append(RuntimeInformation.ProcessArchitecture).Append('|')
@@ -63,12 +64,13 @@ internal static class AutoPdfCache
             sizeClass, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString()))));
     }
 
-    internal static int? Find(string path, AutoPdfProfile profile) =>
-        Read(path).FirstOrDefault(e => e.Profile == profile)?.Workers;
+    internal static AutoPdfDecision? Find(string path, AutoPdfProfile profile) =>
+        Read(path).FirstOrDefault(e => e.Profile == profile) is { } e ? new(e.Workers, e.Kind) : null;
 
-    internal static bool Save(string path, AutoPdfProfile profile, int workers)
+    internal static bool Save(string path, AutoPdfProfile profile, AutoPdfDecision decision)
     {
-        if (!Valid(new(profile, workers))) return false;
+        var entry = new AutoPdfCacheEntry(profile, decision.Workers, decision.Kind);
+        if (!Valid(entry)) return false;
         string? temporary = null;
         try
         {
@@ -76,7 +78,7 @@ internal static class AutoPdfCache
             // Do not wait on another instance or lose its read/modify/write update. Only this small cache is locked.
             using var guard = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,
                 1, FileOptions.DeleteOnClose);
-            var entries = Read(path).Where(e => e.Profile != profile).Prepend(new AutoPdfCacheEntry(profile, workers))
+            var entries = Read(path).Where(e => e.Profile != profile).Prepend(entry)
                 .Take(MaxEntries).ToArray();
             var data = JsonSerializer.SerializeToUtf8Bytes(new Store(Version, entries));
             if (data.Length > MaxBytes) return false;
@@ -114,5 +116,5 @@ internal static class AutoPdfCache
         p.Processors > 0 && p.ResourceCap <= p.Processors && p.QueueBand is >= 0 and <= 3 && p.SizeClass is >= 0 and <= 63 &&
         p.Languages is "rus" or "rus+eng" or "eng" && (p.TemplateId == "builtin" || HashId(p.TemplateId)) && HashId(p.RuntimeId) &&
         OrderedDocumentAnalysis.WorkerLimits.Contains(p.ResourceCap) &&
-        OrderedDocumentAnalysis.WorkerLimits.Contains(e.Workers) && e.Workers <= p.ResourceCap;
+        new AutoPdfDecision(e.Workers, e.Kind).IsValidFor(p.ResourceCap);
 }

@@ -51,11 +51,11 @@ public sealed class AutoPdfPolicyTests
     [InlineData(.001,.0005,.0005,.001)] // Too short to treat as durable evidence.
     [InlineData(2,1,2.1,2)] // Forward improved, reverse did not.
     [InlineData(4,2,.75,1.5)] // Same-arm rate dispersion too high.
-    public void TinyNoisyOrContradictoryEvidenceIsNeverCached(double a,double b,double b2,double a2)
+    public void TinyOrNoncomparableTrialsGiveNeitherPreferredNorFallback(double a,double b,double b2,double a2)
     {
         var p=new AutoPdfPolicy(() => 4);p.Prepare(40,true);Window(p,3,38);
         foreach (double x in new[]{a,b,b2,a2}) if(p.IsExploring) Window(p,x,20);
-        Assert.Null(p.LearnedLimit); Assert.Equal(2,p.LimitNow());
+        Assert.Null(p.LearnedLimit); Assert.Null(p.DecisionToSave); Assert.Equal(2,p.LimitNow());
     }
 
     [Theory]
@@ -66,7 +66,34 @@ public sealed class AutoPdfPolicyTests
         var p=new AutoPdfPolicy(() => 4);p.Prepare(40,true);Window(p,10,38);
         for(int i=0;i<4;i++){ bool slow=i is 0 or 3; Window(p,slow?3:1,20,
             varyPages && slow ? 32:4, !varyPages && slow ? 128*1024:8*1024); }
-        Assert.Null(p.LearnedLimit);Assert.Equal(2,p.LimitNow());
+        Assert.Null(p.LearnedLimit);Assert.Null(p.DecisionToSave);Assert.Equal(2,p.LimitNow());
+    }
+
+    [Theory]
+    [InlineData(8,4,2,1.6,1.91)] // forward estimates >=10% gain, reverse does not
+    [InlineData(4,2,1,1.91,1.6)] // reverse estimates >=10% gain; weak process retains 1
+    public void CompleteDisagreementRejectsUpperButMayRememberSafeLower(int cpus,int cap,int expected,double b,double b2)
+    {
+        var r = new AutoPdfResources(cpus,cap);
+        var p = new AutoPdfPolicy(()=>r,r);
+        p.Prepare(50,true);Window(p,1,48);
+        foreach (double secs in new[]{2d,b,b2}) Window(p,secs,20);
+        Assert.Null(p.DecisionToSave);  // no cache after just three windows
+        Window(p,2,16);
+        Assert.False(p.IsExploring); Assert.Null(p.LearnedLimit);
+        Assert.Equal(new AutoPdfDecision(expected,AutoPdfDecision.Fallback),p.DecisionToSave);
+        Assert.Equal(expected,p.LimitNow());
+        r=new(cpus,1);Assert.Null(p.DecisionToSave);Assert.Equal(1,p.LimitNow());
+    }
+
+    [Fact]
+    public void LaterDisagreementRetainsPreviouslyProvedTierNotFirstOrExperimentalTier()
+    {
+        var p=new AutoPdfPolicy(()=>8);p.Prepare(50,true);Window(p,1,48);
+        foreach(var (sec,rem) in new[]{(2d,44),(1d,40),(1d,36),(2d,32)}) Window(p,sec,rem);
+        Assert.Equal(4,p.LimitNow());Assert.Null(p.DecisionToSave);
+        foreach(var (sec,rem) in new[]{(2d,24),(1.6,16),(1.91,8),(2d,0)}) Window(p,sec,rem);
+        Assert.Null(p.LearnedLimit);Assert.Equal(new AutoPdfDecision(4,AutoPdfDecision.Fallback),p.DecisionToSave);
     }
 
     [Fact]
@@ -134,17 +161,20 @@ public sealed class AutoPdfPolicyTests
         {
             var path=AutoPdfCache.PathFor(Path.Combine(root,"settings.json"));
             var p=AutoPdfCache.MakeProfile(new(8,8),new(false,"rus"),true,Enumerable.Repeat(14000L,32).ToArray())!;
-            Assert.True(AutoPdfCache.Save(path,p,4));Assert.Equal(4,AutoPdfCache.Find(path,p));
+            Assert.False(AutoPdfCache.Save(path,p,new(8,AutoPdfDecision.Fallback)));
+            Assert.False(AutoPdfCache.Save(path,p,new(2,"Unknown")));
+            Assert.True(AutoPdfCache.Save(path,p,new(4,AutoPdfDecision.Preferred)));Assert.Equal(new AutoPdfDecision(4,AutoPdfDecision.Preferred),AutoPdfCache.Find(path,p));
             foreach(var other in new[]{p with { Processors=6, ResourceCap=4 },p with { AutoPrepare=false },
                 p with { Languages="eng" },p with { TemplateId=new string('A',64) },p with { RuntimeId=new string('7',64) },
                 p with { QueueBand=3 },p with { SizeClass=3 }})Assert.Null(AutoPdfCache.Find(path,other));
-            Assert.False(AutoPdfCache.Save(path,p,16));Assert.False(AutoPdfCache.Save(path,p,3));
+            Assert.False(AutoPdfCache.Save(path,p,new(16,AutoPdfDecision.Preferred)));Assert.False(AutoPdfCache.Save(path,p,new(3,AutoPdfDecision.Preferred)));
             string original=File.ReadAllText(path);
-            foreach(string malformed in new[]{original.Replace("\"Version\":2","\"Version\":1"),
+            foreach(string malformed in new[]{original.Replace("\"Version\":3","\"Version\":2"),
+                original.Replace(",\"Kind\":\"MeasuredPreferred\"",""),original.Replace("MeasuredPreferred","Unknown"),
                 original.Replace("\"Ocr\":false,",""),"[{\"Workers\":4}]","{}",new string('x',17*1024)})
             {File.WriteAllText(path,malformed);Assert.Null(AutoPdfCache.Find(path,p));}
-            for(int i=0;i<17;i++)Assert.True(AutoPdfCache.Save(path,p with { SizeClass=i },2));
-            Assert.Null(AutoPdfCache.Find(path,p with { SizeClass=0 }));Assert.Equal(2,AutoPdfCache.Find(path,p with { SizeClass=16 }));
+            for(int i=0;i<17;i++)Assert.True(AutoPdfCache.Save(path,p with { SizeClass=i },new(2,AutoPdfDecision.Preferred)));
+            Assert.Null(AutoPdfCache.Find(path,p with { SizeClass=0 }));Assert.Equal(new AutoPdfDecision(2,AutoPdfDecision.Preferred),AutoPdfCache.Find(path,p with { SizeClass=16 }));
         }
         finally{Directory.Delete(root,true);}
     }

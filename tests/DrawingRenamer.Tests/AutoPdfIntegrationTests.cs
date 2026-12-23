@@ -30,8 +30,8 @@ public sealed class AutoPdfIntegrationTests : IDisposable
     }
 
     private MainViewModel Model(DiagnosticLog log, TimeProvider clock, int failedPages = 0,
-        Func<string, AutoPdfProfile, int, bool>? store = null, Action<string, CancellationToken>? beforeRead = null,
-        bool wrongHash = false, bool fallback = false)
+        Func<string, AutoPdfProfile, AutoPdfDecision, bool>? store = null, Action<string, CancellationToken>? beforeRead = null,
+        bool wrongHash = false, bool fallback = false, string? lateFailurePath = null)
     {
         var model = new MainViewModel(SettingsPath, log)
         {
@@ -44,7 +44,7 @@ public sealed class AutoPdfIntegrationTests : IDisposable
                 return new RecognitionResult(RecognitionStatus.Missing, 2, [], "synthetic")
                 {
                     SourceHash = wrongHash && path == files[0] ? new string('0',64) : RenameService.Hash(path),
-                    FailedPageCount = path == files[0] ? failedPages : 0, HadTimingFallback = path == files[0] && fallback
+                    FailedPageCount = path == lateFailurePath ? 1 : path == files[0] ? failedPages : 0, HadTimingFallback = path == files[0] && fallback
                 };
             }
         };
@@ -52,16 +52,21 @@ public sealed class AutoPdfIntegrationTests : IDisposable
         return model;
     }
 
-    [Fact]
-    public async Task VerifiedComparisonPersistsAndFreshInstanceUsesItWithoutAnyTrialTimerOrWrite()
+    [Theory]
+    [InlineData(false,4,AutoPdfDecision.Preferred)]
+    [InlineData(true,2,AutoPdfDecision.Fallback)]
+    public async Task DifferentDecisionKindsPersistAndReloadWithoutTrialTimersOrWrites(bool disagree,int expected,string kind)
     {
         var firstLog = new DiagnosticLog(Path.Combine(folder, "logs"));
-        var firstClock = new WindowClock(4,2,1,1,2);
+        var firstClock = disagree ? new WindowClock(4,2,1.6,1.91,2) : new WindowClock(4,2,1,1,2);
         var first = Model(firstLog, firstClock);
         await first.AnalyzeCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(20));
         Assert.Equal(10, firstClock.Reads);
         Assert.True(File.Exists(CachePath));
-        Assert.Contains("CacheSaved=True; LearnedWorkers=4", File.ReadAllText(firstLog.FilePath));
+        var firstTrace=File.ReadAllText(firstLog.FilePath);
+        Assert.Contains("CacheSaved=True", firstTrace);Assert.Contains($"CacheDecision={kind}",firstTrace);
+        Assert.Contains((disagree ? "FallbackWorkers=" : "LearnedWorkers=")+expected,firstTrace);
+        if (disagree) { Assert.Contains("безопасный лимит сохранён",first.Message);Assert.DoesNotContain("LearnedWorkers=",firstTrace); }
         byte[] stored = File.ReadAllBytes(CachePath);
         var secondLog = new DiagnosticLog(Path.Combine(folder, "logs"));
         var secondClock = new WindowClock();
@@ -70,10 +75,25 @@ public sealed class AutoPdfIntegrationTests : IDisposable
         Assert.Equal(0, secondClock.Reads);
         Assert.Equal(stored, File.ReadAllBytes(CachePath));
         var trace = File.ReadAllText(secondLog.FilePath);
-        Assert.Contains("CacheHit=True", trace); Assert.Contains("FinalLimit=4",trace);
+        Assert.Contains("CacheHit=True", trace); Assert.Contains($"FinalLimit={expected}",trace);Assert.Contains($"CacheDecision={kind}",trace);
+        if (disagree) Assert.Contains("сохранённый безопасный лимит",second.Message);
         Assert.DoesNotContain("CacheSaved=", trace); Assert.DoesNotContain("WindowWorkers=", trace);
         Assert.Equal(files,second.Rows.Select(r=>r.Source));Assert.Equal(100d,second.Progress);
         Assert.Equal(first.Rows.Select(r=>(r.Designation,r.DocumentName,r.Status)),second.Rows.Select(r=>(r.Designation,r.DocumentName,r.Status)));
+    }
+
+    [Fact]
+    public async Task FailureInTailAfterFullDisagreementCancelsPendingFallback()
+    {
+        var late=Path.Combine(folder,"18.pdf");File.WriteAllBytes(late,[18]);
+        var log=new DiagnosticLog(Path.Combine(folder,"logs"));
+        var vm=Model(log,new WindowClock(1,2,1.6,1.91,2),lateFailurePath:late);
+        vm.Rows.Add(new(late));
+        await vm.AnalyzeCommand.ExecuteAsync(null).WaitAsync(TimeSpan.FromSeconds(20));
+        var trace=File.ReadAllText(log.FilePath);
+        Assert.Contains("opposite-order trials disagree",trace);Assert.Contains("Processed=19",trace);
+        Assert.Contains("failed, partial, preserved or source changed",trace);
+        Assert.DoesNotContain("CacheSaved=",trace);Assert.False(File.Exists(CachePath));
     }
 
     [Theory]

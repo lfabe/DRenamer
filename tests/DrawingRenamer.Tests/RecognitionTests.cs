@@ -129,7 +129,7 @@ public sealed class RecognitionTests : IDisposable
         model.Rows.Add(new(Pdf(NumberedSheet("ABCD.123456.011", 2))));
         var profile = AutoPdfCache.MakeProfile(new(8,8),new(false,"rus"),false,
             model.Rows.Select(r=>new FileInfo(r.Source).Length).ToArray())!;
-        Assert.True(AutoPdfCache.Save(path, profile, 1));
+        Assert.True(AutoPdfCache.Save(path, profile, new(1,AutoPdfDecision.Preferred)));
         await model.AnalyzeCommand.ExecuteAsync(null);
         Assert.Contains("сохранённый режим", model.Message);
         Assert.Equal("1", LastBatchField(log, "WorkerLimit"));
